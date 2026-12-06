@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { usePreferences } from "@/context/PreferencesContext";
 import { DICT } from "@/i18n/translations";
-import { buildExportUrl } from "@/lib/api";
+import { buildExportUrl, isLocalEngineMode, triggerLocalExport } from "@/lib/api";
 import type { WorkspaceResponse } from "@/lib/types";
+import { HelpTip } from "@/components/HelpTip";
 import { ThemeLangControls } from "@/components/ThemeLangControls";
 
 interface AuditExportModalProps {
@@ -27,6 +28,8 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
   const raw = workspace.raw_profile;
   const clean = workspace.profile;
   const sid = workspace.meta.session_id;
+  const localMode = isLocalEngineMode();
+  const [exportErr, setExportErr] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -35,6 +38,15 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const handleLocalExport = async (format: "csv" | "xlsx" | "py" | "json") => {
+    setExportErr(null);
+    try {
+      await triggerLocalExport(sid, format, lang);
+    } catch (err) {
+      setExportErr(err instanceof Error ? err.message : "Export failed");
+    }
+  };
 
   const rowDelta = clean.row_count - raw.row_count;
   const compDelta = clean.completeness_pct - raw.completeness_pct;
@@ -122,23 +134,72 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
           <div className="mut mb-3 text-[10px] tracking-[0.09em] uppercase font-bold">
             {t.exportHeading}
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <a className="b p" href={buildExportUrl(sid, "csv", lang)} download>
-              {t.expCsv}
-            </a>
-            <a className="b" href={buildExportUrl(sid, "xlsx", lang)} download>
-              {t.expXlsx}
-            </a>
-            <a className="b" href={buildExportUrl(sid, "parquet", lang)} download>
-              {t.expParquet}
-            </a>
-            <a className="b" href={buildExportUrl(sid, "py", lang)} download>
-              {t.expPy}
-            </a>
-            <a className="b" href={buildExportUrl(sid, "json", lang)} download>
-              {t.expJson}
-            </a>
-          </div>
+          {localMode ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                className="b p"
+                onClick={() => void handleLocalExport("csv")}
+              >
+                {t.expCsv}
+              </button>
+              <button
+                type="button"
+                className="b"
+                onClick={() => void handleLocalExport("xlsx")}
+              >
+                {t.expXlsx}
+              </button>
+              <HelpTip text={t.tips.parquetBackendOnly}>
+                <button
+                  type="button"
+                  className="b"
+                  disabled
+                  aria-disabled="true"
+                  style={{ opacity: 0.45, cursor: "not-allowed" }}
+                >
+                  {t.expParquet}
+                </button>
+              </HelpTip>
+              <button
+                type="button"
+                className="b"
+                onClick={() => void handleLocalExport("py")}
+              >
+                {t.expPy}
+              </button>
+              <button
+                type="button"
+                className="b"
+                onClick={() => void handleLocalExport("json")}
+              >
+                {t.expJson}
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              <a className="b p" href={buildExportUrl(sid, "csv", lang)} download>
+                {t.expCsv}
+              </a>
+              <a className="b" href={buildExportUrl(sid, "xlsx", lang)} download>
+                {t.expXlsx}
+              </a>
+              <a className="b" href={buildExportUrl(sid, "parquet", lang)} download>
+                {t.expParquet}
+              </a>
+              <a className="b" href={buildExportUrl(sid, "py", lang)} download>
+                {t.expPy}
+              </a>
+              <a className="b" href={buildExportUrl(sid, "json", lang)} download>
+                {t.expJson}
+              </a>
+            </div>
+          )}
+          {exportErr && (
+            <div className="mt-2 text-[11px]" style={{ color: "var(--fg)" }}>
+              {t.errorPrefix}: {exportErr}
+            </div>
+          )}
         </div>
       </div>
     </div>

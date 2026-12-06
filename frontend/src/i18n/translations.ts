@@ -273,6 +273,8 @@ export const DICT = {
         "Shows how numbers are spread across 10 equal ranges so you can quickly spot lopsided distributions or isolated outliers.",
       histCat:
         "Shows the 10 most common values in this column so you can spot dominant categories or inconsistent spellings.",
+      parquetBackendOnly:
+        "Parquet export uses Apache PyArrow and is available when running CleanFlow with the Python FastAPI backend (locally or self-hosted).",
     },
   },
   id: {
@@ -548,6 +550,8 @@ export const DICT = {
         "Memperlihatkan sebaran angka ke dalam 10 rentang agar kamu langsung bisa melihat apakah datanya seimbang, miring, atau punya lonjakan ekstrem.",
       histCat:
         "Memperlihatkan 10 nilai paling sering muncul agar kamu mudah melihat kategori dominan atau penulisan yang terpecah karena beda huruf.",
+      parquetBackendOnly:
+        "Ekspor Parquet menggunakan Apache PyArrow dan tersedia saat CleanFlow dijalankan bersama backend Python FastAPI (lokal atau self-host).",
     },
   },
 } as const;

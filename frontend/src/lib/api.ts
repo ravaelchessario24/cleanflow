@@ -1,8 +1,32 @@
 import type { Locale } from "@/context/PreferencesContext";
 import { getClientId } from "@/lib/clientId";
+import {
+  localApplySafeTrim,
+  localDeleteSession,
+  localDownloadExport,
+  localFetchRecentSessions,
+  localFetchWorkspace,
+  localInspectWorkbookSheets,
+  localLoadSample,
+  localUpdatePipeline,
+  localUploadFile,
+} from "@/lib/local/store";
 import type { PipelineStep, RecentSessionItem, WorkspaceResponse } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+export function isLocalEngineMode(): boolean {
+  if (process.env.NEXT_PUBLIC_ENGINE_MODE === "local") return true;
+  const explicitApi = (process.env.NEXT_PUBLIC_API_URL || "").trim();
+  if (explicitApi) return false;
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host && host !== "localhost" && host !== "127.0.0.1") {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface GridQueryOptions {
   page: number;
@@ -54,6 +78,9 @@ async function handleResponse<T>(res: Response): Promise<T> {
 }
 
 export async function fetchRecentSessions(): Promise<RecentSessionItem[]> {
+  if (isLocalEngineMode()) {
+    return localFetchRecentSessions();
+  }
   const res = await fetch(`${API_BASE}/api/sessions`, {
     cache: "no-store",
     headers: clientHeaders(),
@@ -62,6 +89,10 @@ export async function fetchRecentSessions(): Promise<RecentSessionItem[]> {
 }
 
 export async function deleteRecentSession(sessionId: string): Promise<void> {
+  if (isLocalEngineMode()) {
+    await localDeleteSession(sessionId);
+    return;
+  }
   const res = await fetch(`${API_BASE}/api/sessions/${sessionId}`, {
     method: "DELETE",
     headers: clientHeaders(),
@@ -70,6 +101,9 @@ export async function deleteRecentSession(sessionId: string): Promise<void> {
 }
 
 export async function inspectWorkbookSheets(file: File): Promise<string[]> {
+  if (isLocalEngineMode()) {
+    return localInspectWorkbookSheets(file);
+  }
   const form = new FormData();
   form.append("file", file);
   const res = await fetch(`${API_BASE}/api/inspect-sheets`, {
@@ -91,6 +125,9 @@ export async function uploadDatasetFile(
     pageSize: number;
   }
 ): Promise<WorkspaceResponse> {
+  if (isLocalEngineMode()) {
+    return localUploadFile(file, options);
+  }
   const form = new FormData();
   form.append("file", file);
   form.append("delimiter", options.delimiter);
@@ -114,6 +151,9 @@ export async function loadSampleDataset(
   lang: Locale,
   pageSize: number
 ): Promise<WorkspaceResponse> {
+  if (isLocalEngineMode()) {
+    return localLoadSample(sampleId, lang, pageSize);
+  }
   const res = await fetch(`${API_BASE}/api/sessions/sample`, {
     method: "POST",
     headers: clientHeaders({ "Content-Type": "application/json" }),
@@ -130,6 +170,9 @@ export async function fetchWorkspace(
   sessionId: string,
   opts: GridQueryOptions
 ): Promise<WorkspaceResponse> {
+  if (isLocalEngineMode()) {
+    return localFetchWorkspace(sessionId, opts);
+  }
   const params = buildGridParams(opts);
   const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/workspace?${params}`, {
     cache: "no-store",
@@ -143,6 +186,9 @@ export async function updateSessionPipeline(
   steps: PipelineStep[],
   opts: GridQueryOptions
 ): Promise<WorkspaceResponse> {
+  if (isLocalEngineMode()) {
+    return localUpdatePipeline(sessionId, steps, opts);
+  }
   const params = buildGridParams(opts);
   const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/pipeline?${params}`, {
     method: "PUT",
@@ -156,6 +202,9 @@ export async function applySafeTrim(
   sessionId: string,
   opts: GridQueryOptions
 ): Promise<WorkspaceResponse> {
+  if (isLocalEngineMode()) {
+    return localApplySafeTrim(sessionId, opts);
+  }
   const params = buildGridParams(opts);
   const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/safe-trim?${params}`, {
     method: "POST",
@@ -175,4 +224,12 @@ export function buildExportUrl(
     client_id: getClientId(),
   });
   return `${API_BASE}/api/sessions/${sessionId}/export?${params}`;
+}
+
+export async function triggerLocalExport(
+  sessionId: string,
+  format: "csv" | "xlsx" | "py" | "json",
+  lang: Locale
+): Promise<void> {
+  await localDownloadExport(sessionId, format, lang);
 }
