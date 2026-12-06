@@ -5,6 +5,8 @@ import type {
   PipelineStep,
   RecentSessionItem,
   SessionMeta,
+  StepDiagnostic,
+  Suggestion,
   WorkspaceResponse,
 } from "@/lib/types";
 import {
@@ -14,15 +16,15 @@ import {
   serializeTableToCsv,
   serializeTableToXlsx,
   type LocalTable,
-} from "@/lib/local/csvAndDemo";
+} from "./csvAndDemo";
 import {
   buildSafeTrimSteps,
-  executePipeline,
+  executePipelineWithDiagnostics,
   generatePandasScript,
   generateSuggestions,
   getPaginatedGrid,
   profileTable,
-} from "@/lib/local/engine";
+} from "./engine";
 
 const DB_NAME = "cleanflow_local_db";
 const DB_VERSION = 1;
@@ -40,7 +42,94 @@ interface StoredSession {
   updated_at: string;
 }
 
+interface CachedPipelineEntry {
+  stepsHash: string;
+  cleanedTable: LocalTable;
+  currentProfile: DatasetProfile;
+  suggestions: Suggestion[];
+  stepDiagnostics: StepDiagnostic[];
+}
+
 const memoryStore = new Map<string, StoredSession>();
+const pipelineCache = new Map<string, CachedPipelineEntry>();
+let localPipelineCacheHits = 0;
+let localPipelineCacheMisses = 0;
+
+export function getLocalPipelineCacheStats(): { hits: number; misses: number } {
+  return { hits: localPipelineCacheHits, misses: localPipelineCacheMisses };
+}
+
+export function resetLocalPipelineCacheStats(): void {
+  localPipelineCacheHits = 0;
+  localPipelineCacheMisses = 0;
+}
+
+function stableStringify(val: unknown): string {
+  if (val === null || val === undefined) return "null";
+  if (typeof val !== "object") return JSON.stringify(val);
+  if (Array.isArray(val)) {
+    return `[${val.map((item) => stableStringify(item)).join(",")}]`;
+  }
+  const obj = val as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+
+export function computeStepsHash(steps: PipelineStep[]): string {
+  const canonical = steps.map((s) => ({
+    op: String(s.op || ""),
+    params: s.params || {},
+    enabled: s.enabled !== false,
+  }));
+  return stableStringify(canonical);
+}
+
+function getOrComputePipeline(record: StoredSession): CachedPipelineEntry {
+  const activeSteps = record.steps;
+  const stepsHash = computeStepsHash(activeSteps);
+  const existing = pipelineCache.get(record.session_id);
+  if (existing && existing.stepsHash === stepsHash) {
+    // Refresh LRU insertion order
+    pipelineCache.delete(record.session_id);
+    pipelineCache.set(record.session_id, existing);
+    localPipelineCacheHits += 1;
+    return existing;
+  }
+
+  localPipelineCacheMisses += 1;
+  let cleanedTable: LocalTable;
+  let stepDiagnostics: StepDiagnostic[];
+  let currentProfile: DatasetProfile;
+
+  if (activeSteps.length > 0) {
+    const res = executePipelineWithDiagnostics(record.raw_table, activeSteps);
+    cleanedTable = res.table;
+    stepDiagnostics = res.diagnostics;
+    const hasEnabled = activeSteps.some((s) => s.enabled !== false);
+    currentProfile = hasEnabled ? profileTable(cleanedTable) : record.raw_profile;
+  } else {
+    cleanedTable = record.raw_table;
+    stepDiagnostics = [];
+    currentProfile = record.raw_profile;
+  }
+
+  const suggestions = generateSuggestions(record.raw_table, record.raw_profile, currentProfile);
+  const entry: CachedPipelineEntry = {
+    stepsHash,
+    cleanedTable,
+    currentProfile,
+    suggestions,
+    stepDiagnostics,
+  };
+
+  pipelineCache.set(record.session_id, entry);
+  while (pipelineCache.size > MAX_STORED_SESSIONS) {
+    const oldestKey = pipelineCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    pipelineCache.delete(oldestKey);
+  }
+  return entry;
+}
 
 function randomId(len = 10): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -114,6 +203,7 @@ async function pruneOldSessions(db: IDBDatabase): Promise<void> {
       for (const item of toDelete) {
         store.delete(item.session_id);
         memoryStore.delete(item.session_id);
+        pipelineCache.delete(item.session_id);
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -167,6 +257,7 @@ async function idbGetAll(): Promise<StoredSession[]> {
 
 async function idbDelete(sessionId: string): Promise<void> {
   memoryStore.delete(sessionId);
+  pipelineCache.delete(sessionId);
   const db = await openDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -214,28 +305,24 @@ function buildWorkspacePayload(
   record: StoredSession,
   opts: GridQueryOptions
 ): WorkspaceResponse {
-  const activeSteps = record.steps;
-  const cleanedTable =
-    activeSteps.length > 0 ? executePipeline(record.raw_table, activeSteps) : record.raw_table;
-  const currentProfile =
-    activeSteps.length > 0 ? profileTable(cleanedTable) : record.raw_profile;
-  const grid = getPaginatedGrid(cleanedTable, currentProfile, {
+  const computed = getOrComputePipeline(record);
+  const grid = getPaginatedGrid(computed.cleanedTable, computed.currentProfile, {
     page: opts.page,
     pageSize: opts.pageSize,
     search: opts.search,
     sortBy: opts.sortBy,
     sortDir: opts.sortDir,
   });
-  const suggestions = generateSuggestions(record.raw_table, record.raw_profile, currentProfile);
-  const script = generatePandasScript(record.meta, activeSteps, opts.lang);
+  const script = generatePandasScript(record.meta, record.steps, opts.lang);
 
   return {
     meta: record.meta,
     raw_profile: record.raw_profile,
-    profile: currentProfile,
+    profile: computed.currentProfile,
     grid,
-    suggestions,
-    steps: activeSteps,
+    suggestions: computed.suggestions,
+    steps: record.steps,
+    step_diagnostics: computed.stepDiagnostics,
     pandas_script: script,
   };
 }
@@ -355,7 +442,13 @@ export async function localFetchWorkspace(
   sessionId: string,
   opts: GridQueryOptions
 ): Promise<WorkspaceResponse> {
+  if (opts.signal?.aborted) {
+    throw new DOMException("Request aborted", "AbortError");
+  }
   const record = await idbGet(sessionId);
+  if (opts.signal?.aborted) {
+    throw new DOMException("Request aborted", "AbortError");
+  }
   if (!record) {
     throw new Error(`Session not found: ${sessionId}`);
   }
@@ -378,6 +471,7 @@ export async function localUpdatePipeline(
     steps: normalized,
     updated_at: updatedAt,
   };
+  // Validate and execute BEFORE persisting to IndexedDB so broken regex/params never corrupt session state
   const payload = buildWorkspacePayload(nextRecord, opts);
   nextRecord.summary = buildSummary(nextRecord.meta, payload.profile, normalized, updatedAt);
   await idbPut(nextRecord);
@@ -392,11 +486,8 @@ export async function localApplySafeTrim(
   if (!record) {
     throw new Error(`Session not found: ${sessionId}`);
   }
-  const currentTable =
-    record.steps.length > 0 ? executePipeline(record.raw_table, record.steps) : record.raw_table;
-  const currentProfile =
-    record.steps.length > 0 ? profileTable(currentTable) : record.raw_profile;
-  const newSteps = buildSafeTrimSteps(currentProfile);
+  const computed = getOrComputePipeline(record);
+  const newSteps = buildSafeTrimSteps(computed.currentProfile);
   const merged: PipelineStep[] = [
     ...record.steps,
     ...newSteps.map((ns) => ({
@@ -430,8 +521,8 @@ export async function localDownloadExport(
     throw new Error(`Session not found: ${sessionId}`);
   }
   const stem = fileStem(record.meta.filename || "dataset");
-  const cleanedTable =
-    record.steps.length > 0 ? executePipeline(record.raw_table, record.steps) : record.raw_table;
+  const computed = getOrComputePipeline(record);
+  const cleanedTable = computed.cleanedTable;
 
   if (format === "csv") {
     const csv = serializeTableToCsv(cleanedTable);
@@ -440,13 +531,8 @@ export async function localDownloadExport(
   }
 
   if (format === "xlsx") {
-    const bytes = serializeTableToXlsx(cleanedTable);
-    triggerBlobDownload(
-      new Blob([bytes.slice().buffer], {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      }),
-      `${stem}_cleaned.xlsx`
-    );
+    const blob = await serializeTableToXlsx(cleanedTable);
+    triggerBlobDownload(blob, `${stem}_cleaned.xlsx`);
     return;
   }
 

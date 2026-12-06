@@ -122,6 +122,15 @@ export interface SessionMeta {
   has_header: boolean;
 }
 
+export interface StepDiagnostic {
+  step_index: number;
+  step_id?: string | null;
+  status: "ok" | "warning" | "disabled";
+  warning_code: string | null;
+  warning_params: Record<string, unknown>;
+  available_columns: string[];
+}
+
 export interface WorkspaceResponse {
   meta: SessionMeta;
   raw_profile: DatasetProfile;
@@ -129,5 +138,6 @@ export interface WorkspaceResponse {
   grid: PaginatedGrid;
   suggestions: Suggestion[];
   steps: PipelineStep[];
+  step_diagnostics?: StepDiagnostic[];
   pandas_script: string;
 }

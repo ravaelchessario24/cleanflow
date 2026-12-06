@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import time
@@ -13,7 +14,9 @@ import pandas as pd
 
 from app.config import MAX_CACHE_ENTRIES, SESSION_TTL_HOURS
 from app.engine.ingestion import inspect_excel_sheets, load_dataframe
+from app.engine.pipeline import execute_pipeline_with_diagnostics
 from app.engine.profiler import profile_dataframe
+from app.engine.recommender import generate_suggestions
 
 
 BASE_DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "sessions"
@@ -33,6 +36,33 @@ def _sanitize_client_id(raw: str | None) -> str:
     return cleaned or "default"
 
 
+def normalize_pipeline_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for s in steps:
+        normalized.append(
+            {
+                "id": s.get("id") or uuid.uuid4().hex[:8],
+                "op": str(s["op"]),
+                "params": dict(s.get("params") or {}),
+                "enabled": bool(s.get("enabled", True)),
+            }
+        )
+    return normalized
+
+
+def compute_steps_hash(steps: list[dict[str, Any]]) -> str:
+    canonical = [
+        {
+            "op": str(s.get("op", "")),
+            "params": s.get("params") or {},
+            "enabled": bool(s.get("enabled", True)),
+        }
+        for s in steps
+    ]
+    raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 class SessionStore:
     def __init__(
         self,
@@ -45,6 +75,9 @@ class SessionStore:
         self.max_cache_entries = max_cache_entries if max_cache_entries is not None else MAX_CACHE_ENTRIES
         self.ttl_hours = ttl_hours if ttl_hours is not None else SESSION_TTL_HOURS
         self._cache: OrderedDict[str, tuple[pd.DataFrame, dict[str, Any]]] = OrderedDict()
+        self._pipeline_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+        self.pipeline_cache_hits: int = 0
+        self.pipeline_cache_misses: int = 0
         self._last_cleanup: float = 0.0
 
     def _session_dir(self, session_id: str) -> Path:
@@ -57,7 +90,66 @@ class SessionStore:
         self._cache[session_id] = (raw_df, raw_profile)
         self._cache.move_to_end(session_id)
         while len(self._cache) > self.max_cache_entries:
-            self._cache.popitem(last=False)
+            evicted_sid, _ = self._cache.popitem(last=False)
+            self.invalidate_pipeline_cache(evicted_sid)
+
+    def invalidate_pipeline_cache(self, session_id: str, keep_hash: str | None = None) -> None:
+        keys_to_remove = [
+            key
+            for key in list(self._pipeline_cache.keys())
+            if key[0] == session_id and (keep_hash is None or key[1] != keep_hash)
+        ]
+        for key in keys_to_remove:
+            self._pipeline_cache.pop(key, None)
+
+    def _pipeline_cache_put(
+        self, session_id: str, steps_hash: str, entry: dict[str, Any]
+    ) -> None:
+        cache_key = (session_id, steps_hash)
+        self._pipeline_cache[cache_key] = entry
+        self._pipeline_cache.move_to_end(cache_key)
+        limit = max(self.max_cache_entries * 2, 16)
+        while len(self._pipeline_cache) > limit:
+            self._pipeline_cache.popitem(last=False)
+
+    def get_or_compute_pipeline(
+        self,
+        session_id: str,
+        raw_df: pd.DataFrame,
+        raw_profile: dict[str, Any],
+        steps: list[dict[str, Any]],
+        *,
+        cache_result: bool = True,
+    ) -> dict[str, Any]:
+        steps_hash = compute_steps_hash(steps)
+        cache_key = (session_id, steps_hash)
+        cached = self._pipeline_cache.get(cache_key)
+        if cached is not None:
+            self._pipeline_cache.move_to_end(cache_key)
+            self.pipeline_cache_hits += 1
+            return cached
+
+        self.pipeline_cache_misses += 1
+        if steps:
+            cleaned_df, diagnostics = execute_pipeline_with_diagnostics(raw_df, steps)
+            has_enabled = any(s.get("enabled", True) for s in steps)
+            current_profile = profile_dataframe(cleaned_df) if has_enabled else raw_profile
+        else:
+            cleaned_df = raw_df
+            diagnostics = []
+            current_profile = raw_profile
+
+        suggestions = generate_suggestions(raw_df, raw_profile, current_profile)
+        entry = {
+            "steps_hash": steps_hash,
+            "cleaned_df": cleaned_df,
+            "profile": current_profile,
+            "suggestions": suggestions,
+            "step_diagnostics": diagnostics,
+        }
+        if cache_result:
+            self._pipeline_cache_put(session_id, steps_hash, entry)
+        return entry
 
     def cleanup_expired_sessions(self, force: bool = False) -> int:
         now_mono = time.monotonic()
@@ -84,6 +176,7 @@ class SessionStore:
                     ts = datetime.fromtimestamp(child.stat().st_mtime, tz=timezone.utc)
                 if ts < cutoff:
                     self._cache.pop(child.name, None)
+                    self.invalidate_pipeline_cache(child.name)
                     shutil.rmtree(child, ignore_errors=True)
                     removed += 1
             except Exception:
@@ -108,21 +201,26 @@ class SessionStore:
 
         ext = file_type.lower().lstrip(".")
         raw_dest = sdir / f"raw_data.{ext}"
-        if source_path.resolve() != raw_dest.resolve():
-            raw_dest.write_bytes(source_path.read_bytes())
+        try:
+            if source_path.resolve() != raw_dest.resolve():
+                raw_dest.write_bytes(source_path.read_bytes())
 
-        available_sheets: list[str] = []
-        if ext in ("xlsx", "xls"):
-            available_sheets = inspect_excel_sheets(raw_dest)
+            available_sheets: list[str] = []
+            if ext == "xlsx":
+                available_sheets = inspect_excel_sheets(raw_dest)
 
-        raw_df, resolved_delim, resolved_sheet, resolved_encoding = load_dataframe(
-            raw_dest,
-            file_type=ext,
-            delimiter=delimiter,
-            sheet_name=sheet_name,
-            has_header=has_header,
-        )
-        raw_profile = profile_dataframe(raw_df)
+            raw_df, resolved_delim, resolved_sheet, resolved_encoding = load_dataframe(
+                raw_dest,
+                file_type=ext,
+                delimiter=delimiter,
+                sheet_name=sheet_name,
+                has_header=has_header,
+            )
+            raw_profile = profile_dataframe(raw_df)
+        except Exception:
+            shutil.rmtree(sdir, ignore_errors=True)
+            raise
+
         now_iso = _utc_now_iso()
 
         meta: dict[str, Any] = {
@@ -191,17 +289,9 @@ class SessionStore:
         self, session_id: str, steps: list[dict[str, Any]], client_id: str = "default"
     ) -> list[dict[str, Any]]:
         sdir, _ = self._read_owned_meta(session_id, client_id)
-        normalized: list[dict[str, Any]] = []
-        for s in steps:
-            normalized.append(
-                {
-                    "id": s.get("id") or uuid.uuid4().hex[:8],
-                    "op": str(s["op"]),
-                    "params": dict(s.get("params") or {}),
-                    "enabled": bool(s.get("enabled", True)),
-                }
-            )
+        normalized = normalize_pipeline_steps(steps)
         (sdir / "pipeline.json").write_text(json.dumps(normalized, indent=2), encoding="utf-8")
+        self.invalidate_pipeline_cache(session_id, keep_hash=compute_steps_hash(normalized))
         return normalized
 
     def update_session_summary(
@@ -259,6 +349,7 @@ class SessionStore:
         except FileNotFoundError:
             return False
         self._cache.pop(session_id, None)
+        self.invalidate_pipeline_cache(session_id)
         shutil.rmtree(sdir, ignore_errors=True)
         return True
 

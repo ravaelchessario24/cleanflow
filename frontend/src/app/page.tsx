@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { usePreferences } from "@/context/PreferencesContext";
 import { DICT } from "@/i18n/translations";
 import { applySafeTrim, fetchWorkspace, updateSessionPipeline } from "@/lib/api";
@@ -14,6 +14,13 @@ import { OperationsPanel } from "@/components/OperationsPanel";
 import { PipelinePanel } from "@/components/PipelinePanel";
 
 const DEFAULT_PAGE_SIZE = 15;
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
 
 export default function CleanFlowPage() {
   const { lang } = usePreferences();
@@ -30,6 +37,10 @@ export default function CleanFlowPage() {
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<"ops" | "grid" | "pipe">("grid");
 
+  // AbortController + sequence counter ensure stale search/pagination responses never overwrite newer state
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef<number>(0);
+
   useEffect(() => {
     try {
       if (window.localStorage.getItem("cf_guide_seen") !== "1") {
@@ -38,6 +49,9 @@ export default function CleanFlowPage() {
     } catch {
       // Ignore storage access restrictions
     }
+    return () => {
+      activeAbortRef.current?.abort();
+    };
   }, []);
 
   const handleCloseGuide = () => {
@@ -54,7 +68,11 @@ export default function CleanFlowPage() {
 
   useEffect(() => {
     if (!sessionId) return;
-    let active = true;
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
     fetchWorkspace(sessionId, {
       page: currentPage,
       pageSize,
@@ -62,30 +80,52 @@ export default function CleanFlowPage() {
       search,
       sortBy,
       sortDir,
+      signal: controller.signal,
     })
       .then((ws) => {
-        if (active) setWorkspace(ws);
+        if (!controller.signal.aborted && seq === requestSeqRef.current) {
+          setWorkspace(ws);
+        }
       })
-      .catch(() => {
-        // Keep current workspace state on transient error
+      .catch((err) => {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        // Keep current workspace state on transient language refresh failure
       });
+
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [lang, sessionId]);
 
-  const runMutation = async (fn: () => Promise<WorkspaceResponse>) => {
+  const runRequest = async (
+    fn: (signal: AbortSignal) => Promise<WorkspaceResponse>
+  ): Promise<boolean> => {
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
     setError(null);
     setBusy(true);
     try {
-      const next = await fn();
+      const next = await fn(controller.signal);
+      if (controller.signal.aborted || seq !== requestSeqRef.current) {
+        return false;
+      }
       setWorkspace(next);
       setSortBy(next.grid.sort_by);
       setSortDir(next.grid.sort_dir);
+      return true;
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err) || seq !== requestSeqRef.current) {
+        return false;
+      }
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
-      setBusy(false);
+      if (seq === requestSeqRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -99,7 +139,7 @@ export default function CleanFlowPage() {
         enabled: true,
       })),
     ];
-    void runMutation(() =>
+    void runRequest((signal) =>
       updateSessionPipeline(workspace.meta.session_id, nextSteps, {
         page: 1,
         pageSize,
@@ -107,6 +147,7 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
@@ -116,7 +157,7 @@ export default function CleanFlowPage() {
     const nextSteps = workspace.steps.map((s, idx) =>
       idx === index ? { ...s, enabled: !s.enabled } : s
     );
-    void runMutation(() =>
+    void runRequest((signal) =>
       updateSessionPipeline(workspace.meta.session_id, nextSteps, {
         page: 1,
         pageSize,
@@ -124,6 +165,28 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
+      })
+    );
+  };
+
+  const handleEditStep = async (
+    index: number,
+    nextParams: Record<string, unknown>
+  ): Promise<boolean> => {
+    if (!workspace) return false;
+    const nextSteps = workspace.steps.map((s, idx) =>
+      idx === index ? { ...s, params: nextParams } : s
+    );
+    return runRequest((signal) =>
+      updateSessionPipeline(workspace.meta.session_id, nextSteps, {
+        page: 1,
+        pageSize,
+        lang,
+        search,
+        sortBy,
+        sortDir,
+        signal,
       })
     );
   };
@@ -136,7 +199,7 @@ export default function CleanFlowPage() {
     const tmp = nextSteps[index];
     nextSteps[index] = nextSteps[target];
     nextSteps[target] = tmp;
-    void runMutation(() =>
+    void runRequest((signal) =>
       updateSessionPipeline(workspace.meta.session_id, nextSteps, {
         page: 1,
         pageSize,
@@ -144,6 +207,7 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
@@ -151,7 +215,7 @@ export default function CleanFlowPage() {
   const handleRemoveStep = (index: number) => {
     if (!workspace) return;
     const nextSteps = workspace.steps.filter((_, idx) => idx !== index);
-    void runMutation(() =>
+    void runRequest((signal) =>
       updateSessionPipeline(workspace.meta.session_id, nextSteps, {
         page: 1,
         pageSize,
@@ -159,13 +223,14 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
 
   const handleReset = () => {
     if (!workspace) return;
-    void runMutation(() =>
+    void runRequest((signal) =>
       updateSessionPipeline(workspace.meta.session_id, [], {
         page: 1,
         pageSize,
@@ -173,13 +238,14 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
 
   const handleImportRecipe = (steps: PipelineStep[]) => {
     if (!workspace) return;
-    void runMutation(() =>
+    void runRequest((signal) =>
       updateSessionPipeline(workspace.meta.session_id, steps, {
         page: 1,
         pageSize,
@@ -187,13 +253,14 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
 
   const handleSafeTrim = () => {
     if (!workspace) return;
-    void runMutation(() =>
+    void runRequest((signal) =>
       applySafeTrim(workspace.meta.session_id, {
         page: 1,
         pageSize,
@@ -201,13 +268,14 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
 
   const handlePageChange = (nextPage: number) => {
     if (!workspace) return;
-    void runMutation(() =>
+    void runRequest((signal) =>
       fetchWorkspace(workspace.meta.session_id, {
         page: nextPage,
         pageSize,
@@ -215,6 +283,7 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
@@ -222,7 +291,7 @@ export default function CleanFlowPage() {
   const handlePageSizeChange = (nextSize: number) => {
     setPageSize(nextSize);
     if (!workspace) return;
-    void runMutation(() =>
+    void runRequest((signal) =>
       fetchWorkspace(workspace.meta.session_id, {
         page: 1,
         pageSize: nextSize,
@@ -230,6 +299,7 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
@@ -237,7 +307,7 @@ export default function CleanFlowPage() {
   const handleSearchChange = (nextSearch: string) => {
     setSearch(nextSearch);
     if (!workspace) return;
-    void runMutation(() =>
+    void runRequest((signal) =>
       fetchWorkspace(workspace.meta.session_id, {
         page: 1,
         pageSize,
@@ -245,6 +315,7 @@ export default function CleanFlowPage() {
         search: nextSearch,
         sortBy,
         sortDir,
+        signal,
       })
     );
   };
@@ -261,7 +332,7 @@ export default function CleanFlowPage() {
     }
     setSortBy(nextCol);
     setSortDir(nextDir);
-    void runMutation(() =>
+    void runRequest((signal) =>
       fetchWorkspace(workspace.meta.session_id, {
         page: 1,
         pageSize,
@@ -269,6 +340,7 @@ export default function CleanFlowPage() {
         search,
         sortBy: nextCol,
         sortDir: nextDir,
+        signal,
       })
     );
   };
@@ -290,6 +362,9 @@ export default function CleanFlowPage() {
         workspace={workspace}
         busy={busy}
         onBackToImport={() => {
+          activeAbortRef.current?.abort();
+          requestSeqRef.current += 1;
+          setBusy(false);
           setAuditOpen(false);
           setWorkspace(null);
           setSearch("");
@@ -304,13 +379,26 @@ export default function CleanFlowPage() {
 
       {error && (
         <div
-          className="bd-b m px-4 py-1.5 text-[12px] break-words"
+          role="alert"
+          className="bd-b m px-4 py-1.5 text-[12px] break-words flex items-center justify-between gap-3"
           style={{
             background: "var(--nl-bg)",
             color: "var(--nl-fg)",
           }}
         >
-          {t.errorPrefix}: {error}
+          <span>
+            {t.errorPrefix}: {error}
+          </span>
+          <button
+            type="button"
+            className="ib"
+            aria-label={t.dismissError}
+            title={t.dismissError}
+            style={{ color: "var(--nl-fg)" }}
+            onClick={() => setError(null)}
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -318,6 +406,9 @@ export default function CleanFlowPage() {
         <ImportWorkbench
           defaultPageSize={pageSize}
           onLoaded={(ws) => {
+            activeAbortRef.current?.abort();
+            requestSeqRef.current += 1;
+            setBusy(false);
             setError(null);
             setSearch("");
             setSortBy(null);
@@ -383,13 +474,17 @@ export default function CleanFlowPage() {
             />
             <PipelinePanel
               steps={workspace.steps}
+              stepDiagnostics={workspace.step_diagnostics}
+              columns={workspace.profile.columns}
               pandasScript={workspace.pandas_script}
               busy={busy}
               onToggleStep={handleToggleStep}
+              onEditStep={handleEditStep}
               onMoveStep={handleMoveStep}
               onRemoveStep={handleRemoveStep}
               onReset={handleReset}
               onImportRecipe={handleImportRecipe}
+              onRecipeError={(msg) => setError(msg)}
               className={mobilePane === "pipe" ? "flex" : "hidden xl:flex"}
             />
           </div>

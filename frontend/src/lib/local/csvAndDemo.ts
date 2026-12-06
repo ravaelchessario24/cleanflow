@@ -1,4 +1,5 @@
-import * as XLSX from "xlsx";
+import readXlsxFile from "read-excel-file/universal-single-thread";
+import writeXlsxFile, { type Cell, type Row } from "write-excel-file/universal";
 
 export type CellValue = string | number | boolean | null;
 
@@ -31,8 +32,19 @@ function deduplicateColumns(rawCols: Array<string | number | boolean | null>): s
   });
 }
 
+function formatUtcDate(dt: Date): string | null {
+  const y = dt.getUTCFullYear();
+  const m = dt.getUTCMonth() + 1;
+  const d = dt.getUTCDate();
+  if (!Number.isFinite(y) || y < 1000 || y > 9999) return null;
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
 function normalizeCell(raw: unknown): CellValue {
   if (raw === null || raw === undefined) return null;
+  if (raw instanceof Date) {
+    return formatUtcDate(raw);
+  }
   if (typeof raw === "number") {
     return Number.isFinite(raw) ? raw : null;
   }
@@ -167,10 +179,24 @@ export function parseCsvText(text: string, delimiter: string): string[][] {
   return rows;
 }
 
+function getFileExtension(filename: string): string {
+  const idx = filename.lastIndexOf(".");
+  return idx >= 0 ? filename.slice(idx + 1).toLowerCase() : "";
+}
+
 export async function inspectLocalExcelSheets(file: File): Promise<string[]> {
+  const ext = getFileExtension(file.name || "");
+  if (ext === "xls") {
+    throw new Error(
+      "Legacy .xls format is not supported. Please convert the workbook to .xlsx or .csv."
+    );
+  }
+  if (ext !== "xlsx") {
+    throw new Error("Only .xlsx workbooks support sheet inspection.");
+  }
   const buf = await file.arrayBuffer();
-  const wb = XLSX.read(buf, { type: "array", bookSheets: true });
-  return wb.SheetNames || [];
+  const sheets = await readXlsxFile(buf);
+  return sheets.map((s) => s.sheet);
 }
 
 export async function parseUploadedFileLocal(
@@ -184,23 +210,31 @@ export async function parseUploadedFileLocal(
   sheetName: string | null;
   availableSheets: string[];
 }> {
-  const ext = (file.name.split(".").pop() || "csv").toLowerCase();
+  const ext = getFileExtension(file.name || "") || "csv";
+
+  if (ext === "xls") {
+    throw new Error(
+      "Legacy .xls format is not supported. Please convert the workbook to .xlsx or .csv."
+    );
+  }
+
   const buf = await file.arrayBuffer();
 
-  if (ext === "xlsx" || ext === "xls") {
-    const wb = XLSX.read(buf, { type: "array", cellDates: false });
-    const sheets = wb.SheetNames || [];
-    const targetSheet =
-      options.sheetName && sheets.includes(options.sheetName)
-        ? options.sheetName
-        : sheets[0] || "";
-    const ws = wb.Sheets[targetSheet];
-    const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, {
-      header: 1,
-      defval: null,
-      raw: true,
-    });
-    const nonEmpty = aoa.filter((r) => Array.isArray(r) && r.some((c) => c !== null && c !== ""));
+  if (ext === "xlsx") {
+    const allSheets = await readXlsxFile(buf);
+    const sheetNames = allSheets.map((s) => s.sheet);
+    const matched =
+      options.sheetName && sheetNames.includes(options.sheetName)
+        ? allSheets.find((s) => s.sheet === options.sheetName)
+        : allSheets[0];
+
+    if (!matched) {
+      throw new Error("Uploaded workbook contains no readable sheets.");
+    }
+
+    const nonEmpty = matched.data.filter(
+      (r) => Array.isArray(r) && r.some((c) => c !== null && c !== undefined && c !== "")
+    );
     if (nonEmpty.length === 0) {
       throw new Error("Uploaded workbook sheet is empty.");
     }
@@ -208,9 +242,11 @@ export async function parseUploadedFileLocal(
     let columns: string[];
     let dataRows: unknown[][];
     if (options.hasHeader) {
-      const hdr = Array.from({ length: maxCols }, (_, i) =>
-        nonEmpty[0][i] === undefined ? null : (nonEmpty[0][i] as CellValue)
-      );
+      const hdr = Array.from({ length: maxCols }, (_, i) => {
+        const rawHdr = nonEmpty[0][i];
+        if (rawHdr instanceof Date) return formatUtcDate(rawHdr);
+        return rawHdr === undefined ? null : (rawHdr as CellValue);
+      });
       columns = deduplicateColumns(hdr);
       dataRows = nonEmpty.slice(1);
     } else {
@@ -222,11 +258,11 @@ export async function parseUploadedFileLocal(
     );
     return {
       table: { columns, rows },
-      fileType: ext,
+      fileType: "xlsx",
       delimiter: ",",
       encoding: "utf-8",
-      sheetName: targetSheet || null,
-      availableSheets: sheets,
+      sheetName: matched.sheet || null,
+      availableSheets: sheetNames,
     };
   }
 
@@ -283,13 +319,26 @@ export function serializeTableToCsv(table: LocalTable): string {
   return "\uFEFF" + lines.join("\r\n");
 }
 
-export function serializeTableToXlsx(table: LocalTable): Uint8Array {
-  const aoa: unknown[][] = [table.columns, ...table.rows];
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "cleaned_data");
-  const out = XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
-  return new Uint8Array(out);
+function toWriteExcelCell(val: CellValue): Cell {
+  if (val === null || val === undefined) return null;
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? { type: Number, value: val } : null;
+  }
+  if (typeof val === "boolean") {
+    return { type: Boolean, value: val };
+  }
+  return { type: String, value: String(val) };
+}
+
+export async function serializeTableToXlsx(table: LocalTable): Promise<Blob> {
+  const headerRow: Row = table.columns.map((col) => ({
+    type: String,
+    value: String(col),
+    fontWeight: "bold",
+  }));
+  const bodyRows: Row[] = table.rows.map((row) => row.map((v) => toWriteExcelCell(v)));
+  const sheetData: Row[] = [headerRow, ...bodyRows];
+  return writeXlsxFile(sheetData, { sheet: "cleaned_data" }).toBlob();
 }
 
 // Deterministic PRNG (Mulberry32) so Demo Dataset matches consistent realistic data

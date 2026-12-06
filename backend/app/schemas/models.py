@@ -147,6 +147,15 @@ class SessionMetaModel(BaseModel):
     has_header: bool = True
 
 
+class StepDiagnosticModel(BaseModel):
+    step_index: int
+    step_id: str | None = None
+    status: Literal["ok", "warning", "disabled"] = "ok"
+    warning_code: str | None = None
+    warning_params: dict[str, Any] = Field(default_factory=dict)
+    available_columns: list[str] = Field(default_factory=list)
+
+
 class WorkspaceResponse(BaseModel):
     meta: SessionMetaModel
     raw_profile: DatasetProfileModel
@@ -154,4 +163,5 @@ class WorkspaceResponse(BaseModel):
     grid: PaginatedGridModel
     suggestions: list[SuggestionModel]
     steps: list[PipelineStepModel]
+    step_diagnostics: list[StepDiagnosticModel] = Field(default_factory=list)
     pandas_script: str

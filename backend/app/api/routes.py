@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -14,9 +15,8 @@ from fastapi.responses import Response
 from app.config import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB
 from app.engine.codegen import generate_pandas_script
 from app.engine.ingestion import inspect_excel_sheets
-from app.engine.pipeline import execute_pipeline
-from app.engine.profiler import get_paginated_grid, profile_dataframe
-from app.engine.recommender import build_safe_trim_steps, generate_suggestions
+from app.engine.profiler import get_paginated_grid
+from app.engine.recommender import build_safe_trim_steps
 from app.engine.samples import generate_sample_file, list_samples
 from app.engine.transformers import prepare_for_parquet
 from app.schemas.models import (
@@ -26,7 +26,7 @@ from app.schemas.models import (
     SampleRequest,
     WorkspaceResponse,
 )
-from app.storage import store
+from app.storage import normalize_pipeline_steps, store
 
 
 router = APIRouter(prefix="/api", tags=["cleanflow"])
@@ -44,8 +44,17 @@ def _build_workspace_payload(
     sort_by: str | None = None,
     sort_dir: str | None = None,
 ) -> dict[str, Any]:
-    cleaned_df = execute_pipeline(raw_df, steps) if steps else raw_df
-    current_profile = profile_dataframe(cleaned_df) if steps else raw_profile
+    computed = store.get_or_compute_pipeline(
+        meta["session_id"],
+        raw_df,
+        raw_profile,
+        steps,
+    )
+    cleaned_df = computed["cleaned_df"]
+    current_profile = computed["profile"]
+    suggestions = computed["suggestions"]
+    step_diagnostics = computed["step_diagnostics"]
+
     grid = get_paginated_grid(
         cleaned_df,
         current_profile,
@@ -55,7 +64,6 @@ def _build_workspace_payload(
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
-    suggestions = generate_suggestions(raw_df, raw_profile, current_profile)
     script = generate_pandas_script(meta, steps, lang=lang)
 
     return {
@@ -74,6 +82,7 @@ def _build_workspace_payload(
         "grid": grid,
         "suggestions": suggestions,
         "steps": steps,
+        "step_diagnostics": step_diagnostics,
         "pandas_script": script,
     }
 
@@ -110,7 +119,12 @@ def remove_session(
 async def inspect_sheets(file: UploadFile = File(...)) -> dict[str, list[str]]:
     filename = file.filename or "workbook.xlsx"
     ext = Path(filename).suffix.lower().lstrip(".")
-    if ext not in ("xlsx", "xls"):
+    if ext == "xls":
+        raise HTTPException(
+            status_code=400,
+            detail="Legacy .xls format is not supported. Please convert the workbook to .xlsx or .csv.",
+        )
+    if ext != "xlsx":
         raise HTTPException(status_code=400, detail="Only .xlsx workbooks support sheet inspection.")
 
     content = await file.read()
@@ -142,7 +156,12 @@ async def upload_dataset(
 ) -> dict[str, Any]:
     filename = file.filename or "dataset.csv"
     ext = Path(filename).suffix.lower().lstrip(".")
-    if ext not in ("csv", "xlsx", "xls"):
+    if ext == "xls":
+        raise HTTPException(
+            status_code=400,
+            detail="Legacy .xls format is not supported. Please convert the workbook to .xlsx or .csv.",
+        )
+    if ext not in ("csv", "xlsx"):
         raise HTTPException(status_code=400, detail="Unsupported format. Upload a .csv or .xlsx file.")
 
     content = await file.read()
@@ -248,21 +267,26 @@ def update_pipeline(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    raw_steps = [s.model_dump() for s in req.steps]
-    saved_steps = store.save_pipeline(session_id, raw_steps, client_id=x_client_id)
-    payload = _build_workspace_payload(
-        meta,
-        raw_df,
-        raw_profile,
-        saved_steps,
-        page=page,
-        page_size=page_size,
-        lang=lang,
-        search=search,
-        sort_by=sort_by,
-        sort_dir=sort_dir,
-    )
+    candidate_steps = normalize_pipeline_steps([s.model_dump() for s in req.steps])
+    try:
+        payload = _build_workspace_payload(
+            meta,
+            raw_df,
+            raw_profile,
+            candidate_steps,
+            page=page,
+            page_size=page_size,
+            lang=lang,
+            search=search,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        )
+    except (ValueError, re.error) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    saved_steps = store.save_pipeline(session_id, candidate_steps, client_id=x_client_id)
     store.update_session_summary(session_id, payload["profile"], saved_steps, client_id=x_client_id)
+    payload["steps"] = saved_steps
     return payload
 
 
@@ -282,8 +306,13 @@ def apply_safe_trim(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    current_df = execute_pipeline(raw_df, existing_steps) if existing_steps else raw_df
-    current_profile = profile_dataframe(current_df) if existing_steps else raw_profile
+    computed_existing = store.get_or_compute_pipeline(
+        session_id,
+        raw_df,
+        raw_profile,
+        existing_steps,
+    )
+    current_profile = computed_existing["profile"]
     new_steps = build_safe_trim_steps(current_profile)
 
     merged = list(existing_steps)
@@ -296,20 +325,26 @@ def apply_safe_trim(
                 "enabled": True,
             }
         )
-    saved_steps = store.save_pipeline(session_id, merged, client_id=x_client_id)
-    payload = _build_workspace_payload(
-        meta,
-        raw_df,
-        raw_profile,
-        saved_steps,
-        page=page,
-        page_size=page_size,
-        lang=lang,
-        search=search,
-        sort_by=sort_by,
-        sort_dir=sort_dir,
-    )
+    candidate_steps = normalize_pipeline_steps(merged)
+    try:
+        payload = _build_workspace_payload(
+            meta,
+            raw_df,
+            raw_profile,
+            candidate_steps,
+            page=page,
+            page_size=page_size,
+            lang=lang,
+            search=search,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        )
+    except (ValueError, re.error) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    saved_steps = store.save_pipeline(session_id, candidate_steps, client_id=x_client_id)
     store.update_session_summary(session_id, payload["profile"], saved_steps, client_id=x_client_id)
+    payload["steps"] = saved_steps
     return payload
 
 
@@ -323,12 +358,13 @@ def export_cleaned(
 ) -> Response:
     resolved_client = x_client_id or client_id or "default"
     try:
-        meta, raw_df, _, steps = store.load_session(session_id, client_id=resolved_client)
+        meta, raw_df, raw_profile, steps = store.load_session(session_id, client_id=resolved_client)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     stem = Path(meta["filename"]).stem
-    cleaned_df = execute_pipeline(raw_df, steps) if steps else raw_df
+    computed = store.get_or_compute_pipeline(session_id, raw_df, raw_profile, steps)
+    cleaned_df = computed["cleaned_df"]
 
     if format == "csv":
         data = cleaned_df.to_csv(index=False).encode("utf-8-sig")

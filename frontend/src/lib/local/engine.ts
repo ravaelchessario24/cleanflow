@@ -8,11 +8,12 @@ import type {
   PaginatedGrid,
   PipelineStep,
   SessionMeta,
+  StepDiagnostic,
   Suggestion,
   SuggestionStepSpec,
 } from "@/lib/types";
-import type { CellValue, LocalTable } from "@/lib/local/csvAndDemo";
-import { STOPWORDS_EN, STOPWORDS_ID } from "@/lib/local/stopwords";
+import type { CellValue, LocalTable } from "./csvAndDemo";
+import { STOPWORDS_EN, STOPWORDS_ID } from "./stopwords";
 
 const URL_EXACT_RE = /^\s*https?:\/\/\S+\s*$/i;
 const CURRENCY_TOKEN_RE = /^\s*(?:Rp\.?|IDR|USD|EUR|GBP|\$|€|£)?\s*[+-]?\s*\d[\d.,]*\s*$/i;
@@ -1052,6 +1053,284 @@ function isColumnInteger(table: LocalTable, colIdx: number): boolean {
   return nonNull > 0;
 }
 
+export const ALLOWED_OPS: ReadonlySet<string> = new Set([
+  "filter_rows",
+  "drop_missing_rows",
+  "impute_missing",
+  "drop_duplicates",
+  "handle_outliers",
+  "trim_whitespace",
+  "string_length",
+  "change_case",
+  "parse_currency",
+  "standardize_date",
+  "replace_text",
+  "snake_case_headers",
+  "rename_column",
+  "cast_type",
+  "drop_column",
+  "split_column",
+  "merge_columns",
+  "nlp_case_folding",
+  "nlp_cleansing",
+  "nlp_stopwords",
+  "nlp_tokenize",
+]);
+
+const MAX_REGEX_LENGTH = 200;
+const FILTER_OPERATORS = new Set([
+  "eq", "neq", "gt", "gte", "lt", "lte", "contains", "not_contains", "is_null", "not_null",
+]);
+const FILTER_MODES = new Set(["keep", "drop"]);
+const IMPUTE_METHODS = new Set(["median", "mean", "mode", "constant", "ffill", "bfill"]);
+const DUP_KEEP = new Set(["first", "last"]);
+const OUTLIER_METHODS = new Set(["iqr", "zscore"]);
+const OUTLIER_ACTIONS = new Set(["winsorize", "remove"]);
+const CASE_TYPES = new Set(["lower", "upper", "title"]);
+const CAST_TARGETS = new Set(["int", "float", "str", "datetime", "bool"]);
+const STOPWORD_LANGS = new Set(["id", "en", "both"]);
+
+function readQuantifierEnd(pattern: string, pos: number): { end: number; isRep: boolean } | null {
+  const n = pattern.length;
+  if (pos >= n) return null;
+  const ch = pattern[pos];
+  if (ch === "+" || ch === "*") {
+    let end = pos + 1;
+    if (end < n && (pattern[end] === "?" || pattern[end] === "+")) end += 1;
+    return { end, isRep: true };
+  }
+  if (ch === "?") {
+    let end = pos + 1;
+    if (end < n && (pattern[end] === "?" || pattern[end] === "+")) end += 1;
+    return { end, isRep: false };
+  }
+  if (ch === "{") {
+    const m = pattern.slice(pos).match(/^\{(\d+)(?:,(\d*))?\}[?+]?/);
+    if (m) {
+      const lo = Number(m[1]);
+      const hiRaw = m[2];
+      const isRep =
+        (hiRaw === undefined && lo > 1) ||
+        hiRaw === "" ||
+        (hiRaw !== undefined && hiRaw !== "" && Number(hiRaw) > 1);
+      return { end: pos + m[0].length, isRep };
+    }
+  }
+  return null;
+}
+
+function hasOverlappingAlternation(groupBody: string): boolean {
+  if (!groupBody.includes("|")) return false;
+  const body = groupBody.replace(/^\?:/, "");
+  const parts = body.split("|").filter((p) => p !== "");
+  if (parts.length < 2) return false;
+  for (let i = 0; i < parts.length; i += 1) {
+    for (let j = i + 1; j < parts.length; j += 1) {
+      const a = parts[i];
+      const b = parts[j];
+      if (a === b || a.startsWith(b) || b.startsWith(a)) return true;
+    }
+  }
+  return false;
+}
+
+function detectNestedQuantifiers(pattern: string): boolean {
+  const n = pattern.length;
+  let i = 0;
+  let inCharClass = false;
+  const stack: Array<{ startBody: number; innerRep: boolean }> = [];
+
+  while (i < n) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      i += 1;
+      if (i < n && pattern[i] === "^") i += 1;
+      if (i < n && pattern[i] === "]") i += 1;
+      continue;
+    }
+    if (ch === "(") {
+      stack.push({ startBody: i + 1, innerRep: false });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      const frame = stack.pop();
+      if (frame) {
+        const body = pattern.slice(frame.startBody, i);
+        const q = readQuantifierEnd(pattern, i + 1);
+        const outerRep = Boolean(q && q.isRep);
+        if (outerRep && (frame.innerRep || hasOverlappingAlternation(body))) {
+          return true;
+        }
+        if (stack.length > 0 && (frame.innerRep || outerRep)) {
+          stack[stack.length - 1].innerRep = true;
+        }
+        if (q) {
+          i = q.end;
+          continue;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    const q = readQuantifierEnd(pattern, i);
+    if (q) {
+      if (stack.length > 0 && q.isRep) {
+        stack[stack.length - 1].innerRep = true;
+      }
+      i = q.end;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
+
+export function validateRegexPattern(pattern: string): RegExp {
+  if (typeof pattern !== "string") {
+    throw new Error("Regex pattern must be a string.");
+  }
+  if (pattern.length > MAX_REGEX_LENGTH) {
+    throw new Error(
+      `Regex pattern exceeds maximum allowed length of ${MAX_REGEX_LENGTH} characters.`
+    );
+  }
+  if (detectNestedQuantifiers(pattern)) {
+    throw new Error(
+      "Unsafe regular expression: nested quantifiers or catastrophic backtracking patterns are not allowed."
+    );
+  }
+  try {
+    return new RegExp(pattern, "g");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      msg.toLowerCase().startsWith("invalid regular expression")
+        ? msg
+        : `Invalid regular expression: ${msg}`
+    );
+  }
+}
+
+export function validateStep(op: string, params: Record<string, unknown>): void {
+  if (typeof op !== "string" || !ALLOWED_OPS.has(op)) {
+    throw new Error(`Unsupported pipeline operation: ${String(op)}`);
+  }
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error(`Step parameters for '${op}' must be an object.`);
+  }
+
+  if (op === "filter_rows") {
+    const operator = String(params.operator ?? "eq").toLowerCase();
+    const mode = String(params.mode ?? "keep").toLowerCase();
+    if (!FILTER_OPERATORS.has(operator)) {
+      throw new Error(`Invalid filter_rows operator: ${operator}`);
+    }
+    if (!FILTER_MODES.has(mode)) {
+      throw new Error(`Invalid filter_rows mode: ${mode}`);
+    }
+    if (operator === "gt" || operator === "gte" || operator === "lt" || operator === "lte") {
+      const rawVal = params.value ?? "";
+      if (String(rawVal).trim() === "") {
+        throw new Error(`Numeric filter operator '${operator}' requires a numeric value.`);
+      }
+      const num = Number(rawVal);
+      if (!Number.isFinite(num)) {
+        throw new Error(`Numeric filter operator '${operator}' requires a valid number.`);
+      }
+    }
+  } else if (op === "impute_missing") {
+    const method = String(params.method ?? "median").toLowerCase();
+    if (!IMPUTE_METHODS.has(method)) {
+      throw new Error(`Invalid impute_missing method: ${method}`);
+    }
+  } else if (op === "drop_duplicates") {
+    const keep = String(params.keep ?? "first").toLowerCase();
+    if (!DUP_KEEP.has(keep)) {
+      throw new Error(`Invalid drop_duplicates keep mode: ${keep}`);
+    }
+  } else if (op === "handle_outliers") {
+    const method = String(params.method ?? "iqr").toLowerCase();
+    const action = String(params.action ?? "winsorize").toLowerCase();
+    if (!OUTLIER_METHODS.has(method)) {
+      throw new Error(`Invalid handle_outliers method: ${method}`);
+    }
+    if (!OUTLIER_ACTIONS.has(action)) {
+      throw new Error(`Invalid handle_outliers action: ${action}`);
+    }
+  } else if (op === "change_case") {
+    const caseType = String(params.case_type ?? "title").toLowerCase();
+    if (!CASE_TYPES.has(caseType)) {
+      throw new Error(`Invalid change_case type: ${caseType}`);
+    }
+  } else if (op === "replace_text") {
+    const findStr = String(params.find ?? "");
+    const useRegex = Boolean(params.regex);
+    if (useRegex && findStr !== "") {
+      validateRegexPattern(findStr);
+    }
+  } else if (op === "cast_type") {
+    const target = String(params.target_type ?? "str").toLowerCase();
+    if (!CAST_TARGETS.has(target)) {
+      throw new Error(`Invalid cast_type target: ${target}`);
+    }
+  } else if (op === "split_column") {
+    const rawMax = params.max_splits ?? 1;
+    const maxSplits = Number(rawMax);
+    if (!Number.isInteger(maxSplits) || maxSplits < 1 || maxSplits > 5) {
+      throw new Error("split_column max_splits must be an integer between 1 and 5.");
+    }
+  } else if (op === "nlp_stopwords") {
+    const langMode = String(params.language ?? "en").toLowerCase();
+    if (!STOPWORD_LANGS.has(langMode)) {
+      throw new Error(`Invalid nlp_stopwords language: ${langMode}`);
+    }
+  } else if (op === "nlp_tokenize") {
+    const rawMin = params.min_token_len ?? 2;
+    const minLen = Number(rawMin);
+    if (!Number.isInteger(minLen) || minLen < 1 || minLen > 100) {
+      throw new Error("nlp_tokenize min_token_len must be an integer between 1 and 100.");
+    }
+  }
+}
+
+export function validatePipelineSteps(steps: PipelineStep[]): void {
+  if (!Array.isArray(steps)) {
+    throw new Error("Pipeline steps must be an array.");
+  }
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (!step || typeof step !== "object") {
+      throw new Error(`Step #${i + 1} must be an object.`);
+    }
+    try {
+      validateStep(step.op, (step.params || {}) as Record<string, unknown>);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Step #${i + 1} (${step.op}): ${msg}`);
+    }
+  }
+}
+
+function roundHalfToEven(x: number): number {
+  const fl = Math.floor(x);
+  const diff = x - fl;
+  if (Math.abs(diff - 0.5) < 1e-12) {
+    return fl % 2 === 0 ? fl : fl + 1;
+  }
+  return Math.round(x);
+}
+
 function toSnakeCase(name: string): string {
   const s = name
     .trim()
@@ -1063,51 +1342,101 @@ function toSnakeCase(name: string): string {
   return s || "column";
 }
 
-function isValidYmd(y: number, m: number, d: number): boolean {
-  if (y < 1000 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
-function parseSingleDate(val: CellValue): CellValue {
-  if (val === null || val === undefined) return null;
-  const raw = String(val).trim();
-  if (!raw) return null;
-
-  // Strip optional time portion HH:MM:SS
-  const datePart = raw.split(/[T ]/)[0];
-  let m: RegExpMatchArray | null;
-
-  // YYYY-MM-DD or YYYY/MM/DD
-  m = datePart.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-  if (m) {
-    const y = Number(m[1]);
-    const mo = Number(m[2]);
-    const d = Number(m[3]);
-    if (isValidYmd(y, mo, d)) return `${y}-${pad2(mo)}-${pad2(d)}`;
+function validYmd(y: number, m: number, d: number): string | null {
+  if (y < 1000 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d) {
+    return `${y}-${pad2(m)}-${pad2(d)}`;
   }
+  return null;
+}
 
-  // DD/MM/YYYY or DD-MM-YYYY (dayfirst, fallback to MM/DD/YYYY if first > 12 invalid)
-  m = datePart.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (m) {
+const YMD_DATE_STRICT_RE =
+  /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const SL_DATE_STRICT_RE =
+  /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const D_MON_Y_RE = /^(\d{1,2})[\s-]+([A-Za-z]+)[\s-]+(\d{4})$/;
+const MON_D_Y_RE = /^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/;
+const MONTH_MAP: Record<string, number> = {
+  jan: 1, january: 1, januari: 1,
+  feb: 2, february: 2, februari: 2,
+  mar: 3, march: 3, maret: 3,
+  apr: 4, april: 4,
+  may: 5, mei: 5,
+  jun: 6, june: 6, juni: 6,
+  jul: 7, july: 7, juli: 7,
+  aug: 8, august: 8, agu: 8, agustus: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10, okt: 10, oktober: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12, des: 12, desember: 12,
+};
+
+function detectColumnPreferMdy(values: CellValue[]): boolean {
+  let dmyHits = 0;
+  let mdyHits = 0;
+  for (let i = 0; i < values.length; i += 1) {
+    const val = values[i];
+    if (val === null || val === undefined || typeof val === "number" || typeof val === "boolean") {
+      continue;
+    }
+    const raw = String(val).trim();
+    if (!raw) continue;
+    const m = raw.match(SL_DATE_STRICT_RE);
+    if (!m) continue;
     const a = Number(m[1]);
     const b = Number(m[2]);
-    const y = Number(m[3]);
-    if (isValidYmd(y, b, a)) return `${y}-${pad2(b)}-${pad2(a)}`;
-    if (isValidYmd(y, a, b)) return `${y}-${pad2(a)}-${pad2(b)}`;
+    if (a > 12 && b >= 1 && b <= 12) dmyHits += 1;
+    else if (a >= 1 && a <= 12 && b > 12) mdyHits += 1;
   }
+  return mdyHits > dmyHits;
+}
 
-  // Fallback JS Date.parse
-  const ts = Date.parse(raw);
-  if (Number.isFinite(ts)) {
-    const dt = new Date(ts);
-    return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
-  }
-  return raw;
+function standardizeDateColumn(values: CellValue[], keepInvalid = true): CellValue[] {
+  const preferMdy = detectColumnPreferMdy(values);
+  return values.map((val) => {
+    if (val === null || val === undefined) return null;
+    if (typeof val === "number" || typeof val === "boolean") {
+      return keepInvalid ? val : null;
+    }
+    const raw = String(val).trim();
+    if (!raw) return null;
+
+    let iso: string | null = null;
+    let m = raw.match(YMD_DATE_STRICT_RE);
+    if (m) {
+      iso = validYmd(Number(m[1]), Number(m[2]), Number(m[3]));
+    } else {
+      m = raw.match(SL_DATE_STRICT_RE);
+      if (m) {
+        const a = Number(m[1]);
+        const b = Number(m[2]);
+        const y = Number(m[3]);
+        const mo = preferMdy ? a : b;
+        const d = preferMdy ? b : a;
+        iso = validYmd(y, mo, d);
+      } else {
+        m = raw.match(D_MON_Y_RE);
+        if (m) {
+          const mon = MONTH_MAP[m[2].toLowerCase()];
+          if (mon !== undefined) iso = validYmd(Number(m[3]), mon, Number(m[1]));
+        } else {
+          m = raw.match(MON_D_Y_RE);
+          if (m) {
+            const mon = MONTH_MAP[m[1].toLowerCase()];
+            if (mon !== undefined) iso = validYmd(Number(m[3]), mon, Number(m[2]));
+          }
+        }
+      }
+    }
+
+    if (iso !== null) return iso;
+    return keepInvalid ? val : null;
+  });
 }
 
 function pythonSplit(text: string, delim: string, maxSplits: number): string[] {
@@ -1247,15 +1576,22 @@ export function applyStep(table: LocalTable, op: string, params: Record<string, 
 
     if (method === "constant") {
       const rawFill = params.value ?? "";
-      let fillVal: CellValue = String(rawFill);
-      if (isColumnNumeric(out, colIdx)) {
-        const parsed = Number(rawFill);
-        if (String(rawFill).trim() !== "" && Number.isFinite(parsed)) {
-          fillVal = parsed;
+      const rawStr = String(rawFill);
+      const isNum = isColumnNumeric(out, colIdx);
+      const parsed = rawStr.trim() !== "" ? Number(rawFill) : NaN;
+      if (isNum && Number.isFinite(parsed)) {
+        for (let r = 0; r < out.rows.length; r += 1) {
+          if (out.rows[r][colIdx] === null) out.rows[r][colIdx] = parsed;
         }
-      }
-      for (let r = 0; r < out.rows.length; r += 1) {
-        if (out.rows[r][colIdx] === null) out.rows[r][colIdx] = fillVal;
+      } else if (isNum) {
+        for (let r = 0; r < out.rows.length; r += 1) {
+          const v = out.rows[r][colIdx];
+          out.rows[r][colIdx] = v === null ? rawStr : String(v);
+        }
+      } else {
+        for (let r = 0; r < out.rows.length; r += 1) {
+          if (out.rows[r][colIdx] === null) out.rows[r][colIdx] = rawStr;
+        }
       }
       return out;
     }
@@ -1272,7 +1608,19 @@ export function applyStep(table: LocalTable, op: string, params: Record<string, 
       }
       let best: { val: CellValue; count: number } | null = null;
       for (const entry of freq.values()) {
-        if (!best || entry.count > best.count) best = entry;
+        if (!best) {
+          best = entry;
+        } else if (entry.count > best.count) {
+          best = entry;
+        } else if (entry.count === best.count) {
+          const a = entry.val;
+          const b = best.val;
+          if (typeof a === "number" && typeof b === "number") {
+            if (a < b) best = entry;
+          } else if (String(a) < String(b)) {
+            best = entry;
+          }
+        }
       }
       if (best) {
         for (let r = 0; r < out.rows.length; r += 1) {
@@ -1374,13 +1722,16 @@ export function applyStep(table: LocalTable, op: string, params: Record<string, 
       const wasInt = isColumnInteger(out, colIdx);
       let hasNull = false;
       for (let r = 0; r < out.rows.length; r += 1) {
-        if (out.rows[r][colIdx] === null) hasNull = true;
+        const n = toStrictNumber(out.rows[r][colIdx]);
+        if (n === null) hasNull = true;
       }
       for (let r = 0; r < out.rows.length; r += 1) {
         const n = toStrictNumber(out.rows[r][colIdx]);
-        if (n !== null) {
+        if (n === null) {
+          out.rows[r][colIdx] = null;
+        } else {
           const clipped = Math.min(high, Math.max(low, n));
-          out.rows[r][colIdx] = wasInt && !hasNull ? Math.round(clipped) : clipped;
+          out.rows[r][colIdx] = wasInt && !hasNull ? roundHalfToEven(clipped) : clipped;
         }
       }
     }
@@ -1441,26 +1792,20 @@ export function applyStep(table: LocalTable, op: string, params: Record<string, 
 
   if (op === "standardize_date") {
     if (colIdx < 0) return out;
+    const colVals = out.rows.map((row) => row[colIdx] ?? null);
+    const parsed = standardizeDateColumn(colVals, true);
     for (let r = 0; r < out.rows.length; r += 1) {
-      out.rows[r][colIdx] = parseSingleDate(out.rows[r][colIdx]);
+      out.rows[r][colIdx] = parsed[r];
     }
     return out;
   }
 
   if (op === "replace_text") {
-    if (colIdx < 0) return out;
     const findStr = String(params.find ?? "");
     const replaceStr = String(params.replace ?? "");
     const useRegex = Boolean(params.regex);
-    if (!findStr) return out;
-    let rx: RegExp | null = null;
-    if (useRegex) {
-      try {
-        rx = new RegExp(findStr, "g");
-      } catch {
-        return out;
-      }
-    }
+    const rx = useRegex && findStr !== "" ? validateRegexPattern(findStr) : null;
+    if (colIdx < 0 || !findStr) return out;
     for (let r = 0; r < out.rows.length; r += 1) {
       const v = out.rows[r][colIdx];
       if (typeof v === "string") {
@@ -1471,12 +1816,17 @@ export function applyStep(table: LocalTable, op: string, params: Record<string, 
   }
 
   if (op === "snake_case_headers") {
-    const seen = new Map<string, number>();
+    const used = new Set<string>();
     out.columns = out.columns.map((c) => {
       const base = toSnakeCase(c);
-      const cnt = (seen.get(base) || 0) + 1;
-      seen.set(base, cnt);
-      return cnt === 1 ? base : `${base}_${cnt}`;
+      let cand = base;
+      let suffix = 2;
+      while (used.has(cand)) {
+        cand = `${base}_${suffix}`;
+        suffix += 1;
+      }
+      used.add(cand);
+      return cand;
     });
     return out;
   }
@@ -1494,6 +1844,14 @@ export function applyStep(table: LocalTable, op: string, params: Record<string, 
     const target = String(params.target_type || "str").toLowerCase();
     const truthy = new Set(["true", "1", "yes", "y", "ya", "t"]);
     const falsy = new Set(["false", "0", "no", "n", "tidak", "f"]);
+    if (target === "datetime") {
+      const colVals = out.rows.map((row) => row[colIdx] ?? null);
+      const parsed = standardizeDateColumn(colVals, false);
+      for (let r = 0; r < out.rows.length; r += 1) {
+        out.rows[r][colIdx] = parsed[r];
+      }
+      return out;
+    }
     for (let r = 0; r < out.rows.length; r += 1) {
       const v = out.rows[r][colIdx];
       if (v === null || v === undefined) {
@@ -1502,18 +1860,17 @@ export function applyStep(table: LocalTable, op: string, params: Record<string, 
       }
       if (target === "int") {
         const n = toStrictNumber(v);
-        out.rows[r][colIdx] = n === null ? null : Math.round(n);
+        out.rows[r][colIdx] = n === null ? null : roundHalfToEven(n);
       } else if (target === "float") {
         out.rows[r][colIdx] = toStrictNumber(v);
       } else if (target === "str") {
         out.rows[r][colIdx] = String(v);
-      } else if (target === "datetime") {
-        const parsed = parseSingleDate(v);
-        out.rows[r][colIdx] =
-          typeof parsed === "string" && ISO_DATE_RE.test(parsed) ? parsed : null;
       } else if (target === "bool") {
-        if (typeof v === "boolean") out.rows[r][colIdx] = v;
-        else {
+        if (typeof v === "boolean") {
+          out.rows[r][colIdx] = v;
+        } else if (typeof v === "number") {
+          out.rows[r][colIdx] = v === 1 ? true : v === 0 ? false : null;
+        } else {
           const sVal = String(v).trim().toLowerCase();
           if (truthy.has(sVal)) out.rows[r][colIdx] = true;
           else if (falsy.has(sVal)) out.rows[r][colIdx] = false;
@@ -1658,13 +2015,137 @@ export function applyStep(table: LocalTable, op: string, params: Record<string, 
   return out;
 }
 
-export function executePipeline(rawTable: LocalTable, steps: PipelineStep[]): LocalTable {
-  let current = cloneTable(rawTable);
-  for (const step of steps) {
-    if (step.enabled === false) continue;
-    current = applyStep(current, step.op, step.params || {});
+function tableChanged(before: LocalTable, after: LocalTable): boolean {
+  if (before.rows.length !== after.rows.length) return true;
+  if (before.columns.length !== after.columns.length) return true;
+  for (let c = 0; c < before.columns.length; c += 1) {
+    if (before.columns[c] !== after.columns[c]) return true;
   }
-  return current;
+  for (let r = 0; r < before.rows.length; r += 1) {
+    const rb = before.rows[r];
+    const ra = after.rows[r];
+    for (let c = 0; c < rb.length; c += 1) {
+      if (rb[c] !== ra[c]) return true;
+    }
+  }
+  return false;
+}
+
+function checkPreStepWarning(
+  table: LocalTable,
+  op: string,
+  params: Record<string, unknown>
+): { warningCode: string | null; warningParams: Record<string, unknown> } {
+  const cols = new Set(table.columns);
+  const col = typeof params.column === "string" ? params.column : "";
+
+  if (op === "snake_case_headers") {
+    return { warningCode: null, warningParams: {} };
+  }
+
+  if (op === "drop_duplicates") {
+    const subset = params.subset;
+    if (typeof subset === "string" && subset && subset !== "__all__") {
+      if (!cols.has(subset)) {
+        return { warningCode: "MISSING_COLUMN", warningParams: { columns: [subset] } };
+      }
+    } else if (Array.isArray(subset) && subset.length > 0) {
+      const missing = subset.map(String).filter((c) => !cols.has(c));
+      if (missing.length > 0) {
+        return { warningCode: "MISSING_COLUMN", warningParams: { columns: missing } };
+      }
+    }
+    return { warningCode: null, warningParams: {} };
+  }
+
+  if (op === "drop_missing_rows") {
+    if (col && col !== "__all__" && !cols.has(col)) {
+      return { warningCode: "MISSING_COLUMN", warningParams: { columns: [col] } };
+    }
+    return { warningCode: null, warningParams: {} };
+  }
+
+  if (op === "trim_whitespace") {
+    if (col && col !== "__all_str__" && !cols.has(col)) {
+      return { warningCode: "MISSING_COLUMN", warningParams: { columns: [col] } };
+    }
+    return { warningCode: null, warningParams: {} };
+  }
+
+  if (op === "merge_columns") {
+    const sec = String(params.second_column || "").trim();
+    const missing = [col, sec].filter((c) => !c || !cols.has(c)).filter(Boolean);
+    if (!col || !sec || missing.length > 0) {
+      return { warningCode: "MISSING_COLUMN", warningParams: { columns: missing } };
+    }
+    return { warningCode: null, warningParams: {} };
+  }
+
+  if (!col || !cols.has(col)) {
+    return { warningCode: "MISSING_COLUMN", warningParams: { columns: col ? [col] : [] } };
+  }
+
+  if (op === "rename_column") {
+    const newName = String(params.new_name || "").trim();
+    if (newName && cols.has(newName) && newName !== col) {
+      return { warningCode: "TARGET_EXISTS", warningParams: { column: newName } };
+    }
+  }
+
+  if (op === "drop_column" && table.columns.length <= 1) {
+    return { warningCode: "LAST_COLUMN", warningParams: { column: col } };
+  }
+
+  return { warningCode: null, warningParams: {} };
+}
+
+export function executePipelineWithDiagnostics(
+  rawTable: LocalTable,
+  steps: PipelineStep[]
+): { table: LocalTable; diagnostics: StepDiagnostic[] } {
+  validatePipelineSteps(steps);
+  let current = cloneTable(rawTable);
+  const diagnostics: StepDiagnostic[] = [];
+
+  for (let idx = 0; idx < steps.length; idx += 1) {
+    const step = steps[idx];
+    const availCols = [...current.columns];
+    if (step.enabled === false) {
+      diagnostics.push({
+        step_index: idx,
+        step_id: step.id ?? null,
+        status: "disabled",
+        warning_code: null,
+        warning_params: {},
+        available_columns: availCols,
+      });
+      continue;
+    }
+
+    const params = (step.params || {}) as Record<string, unknown>;
+    let { warningCode, warningParams } = checkPreStepWarning(current, step.op, params);
+    const nextTable = applyStep(current, step.op, params);
+    if (!warningCode && !tableChanged(current, nextTable)) {
+      warningCode = "NO_EFFECT";
+      warningParams = { op: step.op };
+    }
+
+    diagnostics.push({
+      step_index: idx,
+      step_id: step.id ?? null,
+      status: warningCode ? "warning" : "ok",
+      warning_code: warningCode,
+      warning_params: warningParams,
+      available_columns: availCols,
+    });
+    current = nextTable;
+  }
+
+  return { table: current, diagnostics };
+}
+
+export function executePipeline(rawTable: LocalTable, steps: PipelineStep[]): LocalTable {
+  return executePipelineWithDiagnostics(rawTable, steps).table;
 }
 
 // --- Standalone Pandas 3.0 Code Generator (exact parity with backend/app/engine/codegen.py) ---
@@ -1837,7 +2318,7 @@ function stepCode(op: string, params: Record<string, unknown>): string[] {
       )}).fillna(False)`;
       const eqExpr =
         String(rawVal).trim() !== "" && Number.isFinite(numV)
-          ? `(pd.to_numeric(df[${c}], errors="coerce") == ${numV}).fillna(False) if pd.api.types.is_numeric_dtype(df[${c}]) else ${strExpr}`
+          ? `(pd.to_numeric(df[${c}], errors="coerce") == ${numV}).fillna(False) if (pd.api.types.is_numeric_dtype(df[${c}]) and not pd.api.types.is_bool_dtype(df[${c}])) else ${strExpr}`
           : strExpr;
       expr = operator === "eq" ? eqExpr : `~(${eqExpr})`;
     } else if (operator === "contains" || operator === "not_contains") {
@@ -1850,7 +2331,7 @@ function stepCode(op: string, params: Record<string, unknown>): string[] {
     }
 
     return [
-      `_mask = ${expr}`,
+      `_mask = (${expr}).fillna(False).to_numpy(dtype=bool)`,
       mode === "keep"
         ? "df = df.loc[_mask].reset_index(drop=True)"
         : "df = df.loc[~_mask].reset_index(drop=True)",
@@ -1867,18 +2348,52 @@ function stepCode(op: string, params: Record<string, unknown>): string[] {
     const c = pyQuote(col);
     if (method === "ffill") return [`df[${c}] = df[${c}].ffill()`];
     if (method === "bfill") return [`df[${c}] = df[${c}].bfill()`];
-    if (method === "constant") return [`df[${c}] = df[${c}].fillna(${pyQuote(String(params.value ?? ""))})`];
-    if (method === "mode") return [`df[${c}] = df[${c}].fillna(df[${c}].mode().iloc[0])`];
-    if (method === "mean") {
-      return [`df[${c}] = df[${c}].fillna(pd.to_numeric(df[${c}], errors="coerce").mean())`];
+    if (method === "constant") {
+      const rawFill = String(params.value ?? "");
+      const parsed = rawFill.trim() !== "" ? Number(rawFill) : NaN;
+      if (Number.isFinite(parsed)) {
+        if (Number.isInteger(parsed)) {
+          return [
+            `if pd.api.types.is_numeric_dtype(df[${c}]) and not pd.api.types.is_bool_dtype(df[${c}]):`,
+            `    df[${c}] = df[${c}].fillna(${parsed})`,
+            "else:",
+            `    df[${c}] = df[${c}].fillna(${pyQuote(rawFill)})`,
+          ];
+        }
+        return [
+          `if pd.api.types.is_numeric_dtype(df[${c}]) and not pd.api.types.is_bool_dtype(df[${c}]):`,
+          `    df[${c}] = (df[${c}].astype("float64") if pd.api.types.is_integer_dtype(df[${c}]) else df[${c}]).fillna(${parsed})`,
+          "else:",
+          `    df[${c}] = df[${c}].fillna(${pyQuote(rawFill)})`,
+        ];
+      }
+      return [
+        `if pd.api.types.is_numeric_dtype(df[${c}]) and not pd.api.types.is_bool_dtype(df[${c}]):`,
+        `    df[${c}] = df[${c}].astype("string").fillna(${pyQuote(rawFill)})`,
+        "else:",
+        `    df[${c}] = df[${c}].fillna(${pyQuote(rawFill)})`,
+      ];
     }
-    return [`df[${c}] = df[${c}].fillna(pd.to_numeric(df[${c}], errors="coerce").median())`];
+    if (method === "mode") {
+      return [
+        `_modes = df[${c}].dropna().mode()`,
+        "if len(_modes) > 0:",
+        `    df[${c}] = df[${c}].fillna(_modes.iloc[0])`,
+      ];
+    }
+    const statFn = method === "mean" ? "mean" : "median";
+    return [
+      `_num = pd.to_numeric(df[${c}], errors="coerce")`,
+      "if _num.notna().any():",
+      `    _filled = _num.fillna(float(_num.${statFn}()))`,
+      `    df[${c}] = _filled.astype("int64") if (pd.api.types.is_numeric_dtype(df[${c}]) and not pd.api.types.is_bool_dtype(df[${c}]) and bool((_filled % 1 == 0).all())) else _filled`,
+    ];
   }
 
   if (op === "drop_duplicates") {
     let subset = params.subset;
-    const keep = String(params.keep ?? "first");
-    if (typeof subset === "string" && subset !== "__all__") subset = [subset];
+    const keep = params.keep === "last" ? "last" : "first";
+    if (typeof subset === "string" && subset && subset !== "__all__") subset = [subset];
     if (Array.isArray(subset) && subset.length > 0) {
       return [
         `df = df.drop_duplicates(subset=${JSON.stringify(subset)}, keep=${pyQuote(keep)}).reset_index(drop=True)`,
@@ -1891,19 +2406,28 @@ function stepCode(op: string, params: Record<string, unknown>): string[] {
     const c = pyQuote(col);
     const method = String(params.method ?? "iqr").toLowerCase();
     const action = String(params.action ?? "winsorize").toLowerCase();
-    const lines: string[] = [];
+    const lines: string[] = [
+      `_num = pd.to_numeric(df[${c}], errors="coerce")`,
+      "_valid = _num.dropna()",
+      "if len(_valid) >= 4:",
+    ];
     if (method === "zscore") {
-      lines.push(`mean_v, std_v = df[${c}].mean(), df[${c}].std()`);
-      lines.push("lower_b, upper_b = mean_v - 3 * std_v, mean_v + 3 * std_v");
+      lines.push("    mean_v, std_v = float(_valid.mean()), float(_valid.std())");
+      lines.push("    if pd.notna(std_v) and std_v > 0:");
+      lines.push("        lower_b, upper_b = mean_v - 3.0 * std_v, mean_v + 3.0 * std_v");
     } else {
-      lines.push(`q1, q3 = df[${c}].quantile(0.25), df[${c}].quantile(0.75)`);
-      lines.push("iqr = q3 - q1");
-      lines.push("lower_b, upper_b = q1 - 1.5 * iqr, q3 + 1.5 * iqr");
+      lines.push("    q1, q3 = float(_valid.quantile(0.25)), float(_valid.quantile(0.75))");
+      lines.push("    iqr = q3 - q1");
+      lines.push("    if iqr > 0:");
+      lines.push("        lower_b, upper_b = q1 - 1.5 * iqr, q3 + 1.5 * iqr");
     }
     if (action === "remove") {
-      lines.push(`df = df[df[${c}].isna() | df[${c}].between(lower_b, upper_b)].reset_index(drop=True)`);
+      lines.push("        df = df[_num.isna() | _num.between(lower_b, upper_b)].reset_index(drop=True)");
     } else {
-      lines.push(`df[${c}] = df[${c}].clip(lower=lower_b, upper=upper_b)`);
+      lines.push("        _clipped = _num.clip(lower=lower_b, upper=upper_b)");
+      lines.push(
+        `        df[${c}] = _clipped.round().astype("int64") if (pd.api.types.is_integer_dtype(df[${c}]) and not pd.api.types.is_bool_dtype(df[${c}]) and not _clipped.isna().any()) else _clipped`
+      );
     }
     return lines;
   }
@@ -1919,7 +2443,7 @@ function stepCode(op: string, params: Record<string, unknown>): string[] {
       }
       return [
         'for c in df.select_dtypes(include=["object", "string"]).columns:',
-        "    df[c] = df[c].str.strip()",
+        "    df[c] = df[c].map(lambda v: v.strip() if isinstance(v, str) else v)",
       ];
     }
     const c = pyQuote(col);
@@ -1946,70 +2470,88 @@ function stepCode(op: string, params: Record<string, unknown>): string[] {
     const c = pyQuote(col);
     return [
       `_parsed = pd.Series([parse_numeric_value(v) for v in df[${c}].tolist()], index=df.index, dtype="float64")`,
-      `df[${c}] = _parsed.astype("int64") if (_parsed.notna().all() and (_parsed % 1 == 0).all()) else _parsed`,
+      `df[${c}] = _parsed.astype("int64") if (len(_parsed) > 0 and _parsed.notna().all() and bool((_parsed % 1 == 0).all())) else _parsed`,
     ];
   }
 
   if (op === "standardize_date") {
     const c = pyQuote(col);
-    return [
-      `df[${c}] = pd.to_datetime(df[${c}], dayfirst=True, format="mixed", errors="coerce").dt.strftime("%Y-%m-%d")`,
-    ];
+    return [`df[${c}] = standardize_date_series(df[${c}], keep_invalid=True)`];
   }
 
   if (op === "replace_text") {
     const c = pyQuote(col);
-    const findS = pyQuote(String(params.find ?? ""));
+    const findRaw = String(params.find ?? "");
+    if (findRaw === "") return [];
+    const findS = pyQuote(findRaw);
     const replS = pyQuote(String(params.replace ?? ""));
-    const regexFlag = params.regex ? "True" : "False";
-    return [`df[${c}] = df[${c}].astype("string").str.replace(${findS}, ${replS}, regex=${regexFlag})`];
+    if (params.regex) {
+      return [
+        `_rx = re.compile(${findS})`,
+        `df[${c}] = df[${c}].map(lambda v: _rx.sub(${replS}, v) if isinstance(v, str) else v)`,
+      ];
+    }
+    return [`df[${c}] = df[${c}].map(lambda v: v.replace(${findS}, ${replS}) if isinstance(v, str) else v)`];
   }
 
   if (op === "snake_case_headers") {
-    return [
-      "df.columns = (",
-      "    df.columns.astype(str).str.strip()",
-      '    .str.replace(r"([a-z0-9])([A-Z])", r"\\1_\\2", regex=True)',
-      '    .str.replace(r"[^a-zA-Z0-9]+", "_", regex=True)',
-      '    .str.strip("_").str.lower()',
-      ")",
-    ];
+    return ["df.columns = _snake_case_columns(df.columns)"];
   }
 
   if (op === "rename_column") {
-    return [`df = df.rename(columns={${pyQuote(col)}: ${pyQuote(String(params.new_name ?? ""))}})`];
+    const newName = String(params.new_name ?? "").trim();
+    if (!newName) return [];
+    return [
+      `if ${pyQuote(col)} in df.columns and ${pyQuote(newName)} not in df.columns:`,
+      `    df = df.rename(columns={${pyQuote(col)}: ${pyQuote(newName)}})`,
+    ];
   }
 
   if (op === "cast_type") {
     const c = pyQuote(col);
     const target = String(params.target_type ?? "str").toLowerCase();
-    if (target === "int") return [`df[${c}] = pd.to_numeric(df[${c}], errors="coerce").round().astype("Int64")`];
+    if (target === "int") {
+      return [
+        `_num = pd.to_numeric(df[${c}], errors="coerce")`,
+        `df[${c}] = _num.round().astype("Int64") if _num.isna().any() else _num.round().astype("int64")`,
+      ];
+    }
     if (target === "float") return [`df[${c}] = pd.to_numeric(df[${c}], errors="coerce").astype("float64")`];
-    if (target === "datetime") return [`df[${c}] = pd.to_datetime(df[${c}], dayfirst=True, errors="coerce")`];
-    if (target === "bool") return [`df[${c}] = df[${c}].astype("boolean")`];
-    return [`df[${c}] = df[${c}].astype("string")`];
+    if (target === "datetime") {
+      return [`df[${c}] = pd.to_datetime(standardize_date_series(df[${c}], keep_invalid=False), format="%Y-%m-%d", errors="coerce")`];
+    }
+    if (target === "bool") {
+      return [`df[${c}] = pd.Series([_to_bool_value(v) for v in df[${c}].tolist()], index=df.index, dtype="boolean")`];
+    }
+    return [`df[${c}] = df[${c}].map(lambda v: None if pd.isna(v) else str(v))`];
   }
 
   if (op === "drop_column") {
-    return [`df = df.drop(columns=[${pyQuote(col)}])`];
+    return [
+      `if ${pyQuote(col)} in df.columns and len(df.columns) > 1:`,
+      `    df = df.drop(columns=[${pyQuote(col)}])`,
+    ];
   }
 
   if (op === "split_column") {
     const c = pyQuote(col);
-    const delim = pyQuote(String(params.delimiter ?? ","));
+    const delimRaw = String(params.delimiter ?? ",");
+    if (delimRaw === "") return [];
+    const delim = pyQuote(delimRaw);
     const maxSplits = Math.max(1, Math.min(5, Number(params.max_splits ?? 1) || 1));
     const prefix = String(params.prefix || "").trim() || col;
     const numParts = maxSplits + 1;
     return [
       `_split_parts = [([None] * ${numParts}) if pd.isna(v) else ([p.strip() for p in str(v).split(${delim}, ${maxSplits})] + [None] * ${numParts})[:${numParts}] for v in df[${c}].tolist()]`,
       `for _i in range(${numParts}):`,
-      `    df[f"${prefix}_{_i + 1}"] = [_r[_i] for _r in _split_parts]`,
+      `    df[${pyQuote(prefix)} + f"_{_i + 1}"] = [_r[_i] for _r in _split_parts]`,
     ];
   }
 
   if (op === "merge_columns") {
     const c1 = pyQuote(col);
     const sec = String(params.second_column || "").trim();
+    if (!sec) return [];
     const c2 = pyQuote(sec);
     const sep = pyQuote(String(params.separator ?? " "));
     const tgtM = pyQuote(String(params.output_column || "").trim() || `${col}_${sec}`);
@@ -2031,13 +2573,12 @@ function stepCode(op: string, params: Record<string, unknown>): string[] {
   if (op === "nlp_cleansing") {
     const lines = [
       `s_nlp = df[${src}].astype("string")`,
-      's_nlp = s_nlp.str.replace("\\ufffd", " ", regex=False)',
-      's_nlp = s_nlp.str.replace(r"(?i)(?:ï¿½|ï\\s*½)+", " ", regex=True)',
+      's_nlp = s_nlp.str.replace(r"(?i)(?:\\ufffd|ï¿½|ï\\s*½)+", " ", regex=True)',
     ];
     if (params.remove_urls_html !== false) {
-      lines.push(
-        's_nlp = s_nlp.str.replace(r"<[^>]+>|&[a-zA-Z0-9#]+;|https?://\\S+|www\\.\\S+", " ", regex=True)'
-      );
+      lines.push('s_nlp = s_nlp.str.replace(r"<[^>]+>", " ", regex=True)');
+      lines.push('s_nlp = s_nlp.str.replace(r"&[a-zA-Z0-9#]+;", " ", regex=True)');
+      lines.push('s_nlp = s_nlp.str.replace(r"(?i)https?://\\S+|www\\.\\S+", " ", regex=True)');
     }
     if (params.remove_punctuation !== false) {
       lines.push('s_nlp = s_nlp.str.replace(r"[^a-zA-Z0-9\\s]", " ", regex=True)');
@@ -2087,9 +2628,26 @@ export function generatePandasScript(
 
   const activeSteps = steps.filter((s) => s.enabled !== false);
   const usesParse = activeSteps.some((s) => s.op === "parse_currency");
+  const usesDate = activeSteps.some(
+    (s) =>
+      s.op === "standardize_date" ||
+      (s.op === "cast_type" && String((s.params || {}).target_type ?? "").toLowerCase() === "datetime")
+  );
+  const usesBool = activeSteps.some(
+    (s) => s.op === "cast_type" && String((s.params || {}).target_type ?? "").toLowerCase() === "bool"
+  );
+  const usesSnake = activeSteps.some((s) => s.op === "snake_case_headers");
   const usesRe =
     usesParse ||
+    usesDate ||
+    usesSnake ||
     activeSteps.some((s) => s.op === "nlp_tokenize") ||
+    activeSteps.some(
+      (s) =>
+        s.op === "replace_text" &&
+        Boolean((s.params || {}).regex) &&
+        String((s.params || {}).find ?? "") !== ""
+    ) ||
     activeSteps.some(
       (s) => s.op === "trim_whitespace" && (s.params || {}).collapse_internal !== false
     );
@@ -2103,6 +2661,7 @@ export function generatePandasScript(
   const needsSwEn = swLangs.has("en") || swLangs.has("both");
 
   const lines: string[] = ["# pandas>=3.0"];
+  if (usesDate) lines.push("from datetime import date, datetime");
   if (usesParse) lines.push("import math");
   if (usesRe) lines.push("import re");
   lines.push("import pandas as pd");
@@ -2113,6 +2672,9 @@ export function generatePandasScript(
       "def parse_numeric_value(val):",
       "    if val is None or pd.isna(val):",
       "        return None",
+      "    if isinstance(val, (int, float)) and not isinstance(val, bool):",
+      "        fval = float(val)",
+      "        return fval if math.isfinite(fval) else None",
       "    raw = str(val).strip()",
       "    if not raw:",
       "        return None",
@@ -2132,6 +2694,121 @@ export function generatePandasScript(
     );
   }
 
+  if (usesDate) {
+    lines.push(
+      '_YMD_DATE_RE = re.compile(r"^(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?)?$")',
+      '_SL_DATE_RE = re.compile(r"^(\\d{1,2})[-/](\\d{1,2})[-/](\\d{4})(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?)?$")',
+      '_D_MON_Y_RE = re.compile(r"^(\\d{1,2})[\\s-]+([A-Za-z]+)[\\s-]+(\\d{4})$")',
+      '_MON_D_Y_RE = re.compile(r"^([A-Za-z]+)\\s+(\\d{1,2}),?\\s+(\\d{4})$")',
+      '_MONTH_MAP = {"jan": 1, "january": 1, "januari": 1, "feb": 2, "february": 2, "februari": 2, "mar": 3, "march": 3, "maret": 3, "apr": 4, "april": 4, "may": 5, "mei": 5, "jun": 6, "june": 6, "juni": 6, "jul": 7, "july": 7, "juli": 7, "aug": 8, "august": 8, "agu": 8, "agustus": 8, "sep": 9, "sept": 9, "september": 9, "oct": 10, "october": 10, "okt": 10, "oktober": 10, "nov": 11, "november": 11, "dec": 12, "december": 12, "des": 12, "desember": 12}',
+      "",
+      "def _valid_ymd(y, mo, d):",
+      "    if y < 1000 or y > 9999:",
+      "        return None",
+      "    try:",
+      '        return datetime(y, mo, d).strftime("%Y-%m-%d")',
+      "    except ValueError:",
+      "        return None",
+      "",
+      "def standardize_date_series(series, keep_invalid=True):",
+      "    values = series.tolist()",
+      "    dmy_hits = 0",
+      "    mdy_hits = 0",
+      "    for val in values:",
+      "        if val is None or pd.isna(val) or isinstance(val, (bool, int, float, pd.Timestamp, datetime, date)):",
+      "            continue",
+      "        m = _SL_DATE_RE.match(str(val).strip())",
+      "        if not m:",
+      "            continue",
+      "        a, b = int(m.group(1)), int(m.group(2))",
+      "        if a > 12 and 1 <= b <= 12:",
+      "            dmy_hits += 1",
+      "        elif 1 <= a <= 12 and b > 12:",
+      "            mdy_hits += 1",
+      "    prefer_mdy = mdy_hits > dmy_hits",
+      "    out_vals = []",
+      "    for val in values:",
+      "        if val is None or pd.isna(val):",
+      "            out_vals.append(None)",
+      "            continue",
+      "        if isinstance(val, (pd.Timestamp, datetime, date)):",
+      '            out_vals.append(val.strftime("%Y-%m-%d"))',
+      "            continue",
+      "        if isinstance(val, (bool, int, float)):",
+      "            out_vals.append(val if keep_invalid else None)",
+      "            continue",
+      "        raw = str(val).strip()",
+      "        if not raw:",
+      "            out_vals.append(None)",
+      "            continue",
+      "        iso = None",
+      "        m = _YMD_DATE_RE.match(raw)",
+      "        if m:",
+      "            iso = _valid_ymd(int(m.group(1)), int(m.group(2)), int(m.group(3)))",
+      "        else:",
+      "            m = _SL_DATE_RE.match(raw)",
+      "            if m:",
+      "                a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))",
+      "                mo, d = (a, b) if prefer_mdy else (b, a)",
+      "                iso = _valid_ymd(y, mo, d)",
+      "            else:",
+      "                m = _D_MON_Y_RE.match(raw)",
+      "                if m and m.group(2).lower() in _MONTH_MAP:",
+      "                    iso = _valid_ymd(int(m.group(3)), _MONTH_MAP[m.group(2).lower()], int(m.group(1)))",
+      "                else:",
+      "                    m = _MON_D_Y_RE.match(raw)",
+      "                    if m and m.group(1).lower() in _MONTH_MAP:",
+      "                        iso = _valid_ymd(int(m.group(3)), _MONTH_MAP[m.group(1).lower()], int(m.group(2)))",
+      "        out_vals.append(iso if iso is not None else (val if keep_invalid else None))",
+      "    return pd.Series(out_vals, index=series.index)",
+      ""
+    );
+  }
+
+  if (usesBool) {
+    lines.push(
+      '_BOOL_TRUTHY = {"true", "1", "yes", "y", "ya", "t"}',
+      '_BOOL_FALSY = {"false", "0", "no", "n", "tidak", "f"}',
+      "",
+      "def _to_bool_value(val):",
+      "    if val is None or pd.isna(val):",
+      "        return pd.NA",
+      "    if isinstance(val, bool):",
+      "        return val",
+      "    if isinstance(val, (int, float)):",
+      "        return True if val == 1 else (False if val == 0 else pd.NA)",
+      "    s_val = str(val).strip().lower()",
+      "    if s_val in _BOOL_TRUTHY:",
+      "        return True",
+      "    if s_val in _BOOL_FALSY:",
+      "        return False",
+      "    return pd.NA",
+      ""
+    );
+  }
+
+  if (usesSnake) {
+    lines.push(
+      "def _snake_case_columns(cols):",
+      "    used = set()",
+      "    out = []",
+      "    for c in cols:",
+      "        s = str(c).strip()",
+      '        s = re.sub(r"([a-z0-9])([A-Z])", r"\\1_\\2", s)',
+      '        s = re.sub(r"[^a-zA-Z0-9]+", "_", s)',
+      '        base = re.sub(r"_+", "_", s).strip("_").lower() or "column"',
+      "        cand = base",
+      "        n = 2",
+      "        while cand in used:",
+      '            cand = f"{base}_{n}"',
+      "            n += 1",
+      "        used.add(cand)",
+      "        out.append(cand)",
+      "    return out",
+      ""
+    );
+  }
+
   if (needsSwId) {
     lines.push(...formatPySetLiteral("STOPWORDS_ID", STOPWORDS_ID), "");
   }
@@ -2139,7 +2816,7 @@ export function generatePandasScript(
     lines.push(...formatPySetLiteral("STOPWORDS_EN", STOPWORDS_EN), "");
   }
 
-  if (fileType === "xlsx" || fileType === "xls") {
+  if (fileType === "xlsx") {
     const sheetArg = sheetName ? `, sheet_name=${pyQuote(sheetName)}` : "";
     const hdrArg = hasHeader ? "" : ", header=None";
     lines.push(`df = pd.read_excel(${pyQuote(filename)}${sheetArg}${hdrArg})`);

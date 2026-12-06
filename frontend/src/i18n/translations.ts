@@ -1,5 +1,5 @@
 import type { Locale } from "@/context/PreferencesContext";
-import type { PipelineStep, Suggestion } from "@/lib/types";
+import type { PipelineStep, StepDiagnostic, Suggestion } from "@/lib/types";
 
 export const DICT = {
   en: {
@@ -12,7 +12,7 @@ export const DICT = {
     guideItems: [
       {
         title: "Upload Your File or Try the Demo",
-        body: "Drop any CSV or Excel workbook here, or open the built-in demo dataset to explore right away. Your original file is never overwritten — every change can be undone or reset to raw data at any moment.",
+        body: "Drop any CSV or Excel (.xlsx) workbook here, or open the built-in demo dataset to explore right away. Your original file is never overwritten, and every change can be edited, undone, or reset to raw data at any moment.",
       },
       {
         title: "Left Panel: Automatic Findings & Manual Tools",
@@ -24,14 +24,14 @@ export const DICT = {
       },
       {
         title: "Right Panel: Cleaning Pipeline & Python Code",
-        body: "Every action you take is recorded as an ordered step. You can temporarily switch a step off, move it up or down, delete it, or open Code .py to copy the exact Python (pandas) script that reproduces your work.",
+        body: "Every action you take is recorded as an ordered step. You can edit parameters in place, temporarily switch a step off, move it up or down, delete it, or open Code .py to copy the exact Python (pandas) script that reproduces your work.",
       },
       {
         title: "Audit & Export Results",
         body: "Before downloading, open Audit to compare your dataset quality before and after cleaning. Export the finished data as CSV, Excel, or Parquet, along with the Python script or reusable JSON recipe.",
       },
     ],
-    dropHint: "Drop a CSV or Excel file here (up to 50 MB), or try the built-in demo.",
+    dropHint: "Drop a CSV or Excel (.xlsx) file here (up to 50 MB), or try the built-in demo.",
     browse: "Browse File",
     loadDemo: "Load Demo Dataset",
     loadingDemo: "Loading demo...",
@@ -50,7 +50,7 @@ export const DICT = {
     firstHdr: "First row contains column headers",
     recentTitle: "Recent Datasets",
     recentEmpty:
-      "No datasets loaded in this browser yet. Upload a CSV or Excel file above, or open the demo dataset to try CleanFlow.",
+      "No datasets loaded in this browser yet. Upload a CSV or Excel (.xlsx) file above, or open the demo dataset to try CleanFlow.",
     colFile: "Dataset File",
     colDim: "Dimensions",
     colPipeline: "Pipeline",
@@ -71,7 +71,7 @@ export const DICT = {
     panePipe: "Pipeline",
     tabDet: "Detected",
     tabMan: "Manual",
-    noFindings: "Everything looks clean — no structural issues detected.",
+    noFindings: "Everything looks clean; no structural issues detected.",
     applied: "Applied",
     reviewOnly: "Needs manual review",
     applyBtn: "Apply",
@@ -117,6 +117,8 @@ export const DICT = {
     optSplit2: "2 parts (1 split)",
     optSplit3: "3 parts (2 splits)",
     optSplit4: "4 parts (3 splits)",
+    optSplit5: "5 parts (4 splits)",
+    optSplit6: "6 parts (5 splits)",
     lblPrefix: "New column prefix",
     lblSep: "Join separator",
     lblNlpStage: "Preprocessing step",
@@ -211,6 +213,24 @@ export const DICT = {
     moveUp: "Move step up",
     moveDown: "Move step down",
     removeStep: "Remove step",
+    editStep: "Edit",
+    saveStep: "Save",
+    cancelBtn: "Cancel",
+    noEditableParams: "This step has no configurable parameters.",
+    resetConfirmTitle: "Reset Pipeline to Raw Data",
+    resetConfirmBody:
+      "This will remove all {count} pipeline steps and return the workspace to the original raw dataset. Your uploaded file stays safe.",
+    resetConfirmBtn: "Confirm Reset",
+    errXlsUnsupported:
+      "Legacy .xls files are not supported. Please save the workbook as .xlsx or .csv first.",
+    errUnsupportedFormat: "Unsupported file format. Please upload a .csv or .xlsx file.",
+    errRecipeInvalidJson: "Failed to import recipe: the selected file is not valid JSON.",
+    errRecipeInvalidFormat:
+      "Invalid recipe format: expected a JSON array of steps or an object containing a 'steps' array.",
+    errRecipeEmpty: "Recipe file contains no pipeline steps to import.",
+    errRecipeInvalidStep: "Invalid step in recipe at position #{index}: {detail}",
+    errMissingColSuffix: "(missing)",
+    dismissError: "Dismiss error",
     auditTitle: "Quality Audit & Export",
     close: "Close",
     colMetric: "Metric",
@@ -233,20 +253,20 @@ export const DICT = {
       quality:
         "Overall health score from 0 to 100, combining how complete your cells are, how few duplicates exist, and whether columns have clean data types.",
       safeTrim:
-        "Runs low-risk formatting cleanup in one click — removes exact duplicate rows, trims stray spaces, and normalizes messy headers without altering numeric values.",
+        "Runs low-risk formatting cleanup in one click: removes exact duplicate rows and trims stray spaces without altering numeric values.",
       audit:
         "Compare your original dataset against the cleaned result side by side and download in CSV, Excel, Parquet, Python, or JSON.",
       guide: "Open a quick visual walkthrough explaining what each panel and metric does.",
       detectedTab:
         "CleanFlow scans every column automatically and lists practical cleaning suggestions you can apply in one click.",
       manualTab:
-        "Build custom cleaning steps yourself — filter rows, handle blanks, split or merge columns, count character lengths, or clean text for NLP.",
+        "Build custom cleaning steps yourself: filter rows, handle blanks, split or merge columns, count character lengths, or clean text for NLP.",
       nulls: "Total empty cells (NULL) across the entire table that have no recorded value.",
       dups: "Number of rows whose entire content is identical to an earlier row.",
       highlight:
         "Colors problem cells right in the table: muted red marks empty cells, muted amber marks stray spaces or extreme outlier values.",
       stepsTab:
-        "Every cleaning action is stored here in order. Toggle any step on or off, reorder it, or remove it — your original file stays untouched.",
+        "Every cleaning action is stored here in order. Edit parameters in place, toggle any step on or off, reorder it, or remove it while your original file stays untouched.",
       codeTab:
         "Auto-generated standalone Python (pandas) script that reproduces your exact pipeline step by step.",
       importRecipe:
@@ -267,7 +287,7 @@ export const DICT = {
         "Same words written with different capitalization (like 'jakarta' and 'Jakarta') that get counted as separate values.",
       stTopVals: "The most frequently repeated values in this column.",
       stAvgLen: "Average number of characters per cell in this text column.",
-      stUpperRows: "Rows containing uppercase letters — useful to check before case folding for NLP.",
+      stUpperRows: "Rows containing uppercase letters, useful to check before case folding for NLP.",
       stPunctRows: "Rows containing punctuation or special symbols.",
       histNum:
         "Shows how numbers are spread across 10 equal ranges so you can quickly spot lopsided distributions or isolated outliers.",
@@ -287,11 +307,11 @@ export const DICT = {
     guideItems: [
       {
         title: "Unggah File atau Coba Dataset Demo",
-        body: "Seret file CSV atau Excel kamu ke area unggah, atau klik Muat Dataset Demo jika ingin langsung mencoba. File mentah tidak pernah diubah permanen, jadi kamu bebas bereksperimen dan kembali ke data awal kapan saja.",
+        body: "Seret file CSV atau Excel (.xlsx) kamu ke area unggah, atau klik Muat Dataset Demo jika ingin langsung mencoba. File mentah tidak pernah diubah permanen, jadi kamu bebas mengedit, bereksperimen, dan kembali ke data awal kapan saja.",
       },
       {
         title: "Panel Kiri: Temuan Otomatis & Operasi Manual",
-        body: "Tab Terdeteksi menampilkan masalah data yang ditemukan secara otomatis — seperti baris duplikat, huruf besar-kecil yang campur, format tanggal tidak seragam, atau angka mata uang yang masih berupa teks — agar bisa dirapikan dalam satu klik. Tab Manual memberi kendali penuh untuk memfilter baris, mengisi sel kosong, memecah atau menggabung kolom, menghitung panjang teks, hingga membersihkan teks NLP.",
+        body: "Tab Terdeteksi menampilkan masalah data yang ditemukan secara otomatis, seperti baris duplikat, huruf besar-kecil yang campur, format tanggal tidak seragam, atau angka mata uang yang masih berupa teks, agar bisa dirapikan dalam satu klik. Tab Manual memberi kendali penuh untuk memfilter baris, mengisi sel kosong, memecah atau menggabung kolom, menghitung panjang teks, hingga membersihkan teks NLP.",
       },
       {
         title: "Panel Tengah: Tabel Data & Inspektor Kolom",
@@ -299,14 +319,14 @@ export const DICT = {
       },
       {
         title: "Panel Kanan: Alur Pipeline & Kode Python",
-        body: "Setiap pembersihan yang kamu lakukan tercatat berurutan di tab Langkah. Kamu bisa menonaktifkan sementara, menggeser urutan, atau menghapus langkah tertentu, lalu buka tab Kode .py untuk menyalin skrip Python (pandas) yang menghasilkan pembersihan persis sama.",
+        body: "Setiap pembersihan yang kamu lakukan tercatat berurutan di tab Langkah. Kamu bisa mengedit parameter langkah di tempat, menonaktifkan sementara, menggeser urutan, atau menghapus langkah tertentu, lalu buka tab Kode .py untuk menyalin skrip Python (pandas) yang menghasilkan pembersihan persis sama.",
       },
       {
         title: "Audit Kualitas & Ekspor Hasil",
         body: "Sebelum mengunduh, klik Audit untuk melihat perbandingan kualitas data sebelum dan sesudah dibersihkan. Setelah cocok, ekspor hasilnya ke CSV, Excel, Parquet, skrip Python, atau resep JSON agar bisa dipakai ulang.",
       },
     ],
-    dropHint: "Letakkan file CSV atau Excel di sini (maks. 50 MB), atau coba dataset demo bawaan.",
+    dropHint: "Letakkan file CSV atau Excel (.xlsx) di sini (maks. 50 MB), atau coba dataset demo bawaan.",
     browse: "Pilih File",
     loadDemo: "Muat Dataset Demo",
     loadingDemo: "Memuat demo...",
@@ -325,7 +345,7 @@ export const DICT = {
     firstHdr: "Baris pertama berisi judul kolom",
     recentTitle: "Riwayat Dataset Sebelumnya",
     recentEmpty:
-      "Belum ada dataset yang dimuat di browser ini. Unggah file CSV atau Excel di atas, atau klik Muat Dataset Demo untuk mencoba.",
+      "Belum ada dataset yang dimuat di browser ini. Unggah file CSV atau Excel (.xlsx) di atas, atau klik Muat Dataset Demo untuk mencoba.",
     colFile: "Nama File",
     colDim: "Ukuran Data",
     colPipeline: "Langkah",
@@ -346,7 +366,7 @@ export const DICT = {
     panePipe: "Pipeline",
     tabDet: "Terdeteksi",
     tabMan: "Manual",
-    noFindings: "Data sudah rapi — tidak ada masalah struktural yang terdeteksi.",
+    noFindings: "Data sudah rapi; tidak ada masalah struktural yang terdeteksi.",
     applied: "Sudah diterapkan",
     reviewOnly: "Perlu dicek manual",
     applyBtn: "Terapkan",
@@ -392,6 +412,8 @@ export const DICT = {
     optSplit2: "2 bagian (1 pemecahan)",
     optSplit3: "3 bagian (2 pemecahan)",
     optSplit4: "4 bagian (3 pemecahan)",
+    optSplit5: "5 bagian (4 pemecahan)",
+    optSplit6: "6 bagian (5 pemecahan)",
     lblPrefix: "Awalan nama kolom baru",
     lblSep: "Pemisah penggabungan",
     lblNlpStage: "Tahap pembersihan teks",
@@ -486,6 +508,24 @@ export const DICT = {
     moveUp: "Geser ke atas",
     moveDown: "Geser ke bawah",
     removeStep: "Hapus langkah",
+    editStep: "Edit",
+    saveStep: "Simpan",
+    cancelBtn: "Batal",
+    noEditableParams: "Langkah ini tidak memiliki parameter yang dapat diubah.",
+    resetConfirmTitle: "Reset Pipeline ke Data Mentah",
+    resetConfirmBody:
+      "Tindakan ini akan menghapus seluruh {count} langkah pipeline dan mengembalikan tampilan ke data mentah awal. File asli kamu tetap aman.",
+    resetConfirmBtn: "Konfirmasi Reset",
+    errXlsUnsupported:
+      "Format .xls lama tidak didukung. Simpan file sebagai .xlsx atau .csv terlebih dahulu.",
+    errUnsupportedFormat: "Format file tidak didukung. Unggah file .csv atau .xlsx.",
+    errRecipeInvalidJson: "Gagal mengimpor resep: file yang dipilih bukan JSON yang valid.",
+    errRecipeInvalidFormat:
+      "Format resep tidak valid: file harus berupa daftar langkah atau objek yang memiliki field 'steps'.",
+    errRecipeEmpty: "File resep tidak berisi langkah pipeline untuk diimpor.",
+    errRecipeInvalidStep: "Langkah resep tidak valid pada urutan #{index}: {detail}",
+    errMissingColSuffix: "(tidak ada)",
+    dismissError: "Tutup pesan kesalahan",
     auditTitle: "Audit Kualitas & Ekspor",
     close: "Tutup",
     colMetric: "Metrik",
@@ -508,20 +548,20 @@ export const DICT = {
       quality:
         "Skor kesehatan dataset dari 0 sampai 100. Dihitung dari kelengkapan sel, bebas duplikat, dan kesesuaian tipe data tiap kolom.",
       safeTrim:
-        "Membersihkan masalah format ringan dalam satu klik — menghapus baris duplikat persis, merapikan spasi berlebih, dan menyeragamkan judul kolom tanpa mengubah angka.",
+        "Membersihkan masalah format ringan dalam satu klik: menghapus baris duplikat persis dan merapikan spasi berlebih tanpa mengubah angka.",
       audit:
         "Lihat perbandingan kualitas data sebelum dan sesudah dibersihkan, lalu unduh hasilnya dalam format CSV, Excel, Parquet, Python, atau JSON.",
       guide: "Buka panduan singkat yang menjelaskan fungsi tiap panel dan istilah di CleanFlow.",
       detectedTab:
         "CleanFlow memindai setiap kolom secara otomatis lalu menyarankan perbaikan yang bisa langsung diterapkan dalam satu klik.",
       manualTab:
-        "Atur sendiri langkah pembersihan yang kamu butuhkan — mulai dari filter baris, isi sel kosong, pecah atau gabung kolom, hitung panjang teks, sampai pembersihan teks NLP.",
+        "Atur sendiri langkah pembersihan yang kamu butuhkan: filter baris, isi sel kosong, pecah atau gabung kolom, hitung panjang teks, sampai pembersihan teks NLP.",
       nulls: "Jumlah seluruh sel kosong (NULL) di tabel yang belum memiliki nilai.",
       dups: "Jumlah baris yang seluruh isinya persis sama dengan baris sebelumnya.",
       highlight:
         "Menandai sel bermasalah langsung di tabel: merah lembut artinya kosong, kuning lembut artinya ada spasi tersembunyi atau angka terlalu ekstrem.",
       stepsTab:
-        "Daftar berurutan semua langkah yang sudah diterapkan. Kamu bisa mematikan sementara, menggeser urutan, atau menghapus langkah tanpa merusak data asli.",
+        "Daftar berurutan semua langkah yang sudah diterapkan. Kamu bisa mengedit parameter, mematikan sementara, menggeser urutan, atau menghapus langkah tanpa merusak data asli.",
       codeTab:
         "Kode Python (pandas) yang dibuat otomatis sesuai langkah di pipeline agar kamu bisa menjalankan ulang pembersihan ini di luar CleanFlow.",
       importRecipe:
@@ -544,7 +584,7 @@ export const DICT = {
       stTopVals: "Nilai yang paling sering muncul berulang di kolom ini.",
       stAvgLen: "Rata-rata jumlah karakter per baris pada kolom teks ini.",
       stUpperRows:
-        "Jumlah baris yang mengandung huruf kapital — berguna dicek sebelum menyeragamkan ke huruf kecil untuk NLP.",
+        "Jumlah baris yang mengandung huruf kapital, berguna dicek sebelum menyeragamkan ke huruf kecil untuk NLP.",
       stPunctRows: "Jumlah baris yang mengandung tanda baca atau simbol.",
       histNum:
         "Memperlihatkan sebaran angka ke dalam 10 rentang agar kamu langsung bisa melihat apakah datanya seimbang, miring, atau punya lonjakan ekstrem.",
@@ -932,4 +972,40 @@ export function formatStepLabel(step: PipelineStep, lang: Locale): string {
     default:
       return step.op;
   }
+}
+
+export function formatStepWarning(diag: StepDiagnostic, lang: Locale): string {
+  const isId = lang === "id";
+  const p = diag.warning_params || {};
+
+  if (diag.warning_code === "MISSING_COLUMN") {
+    const cols = Array.isArray(p.columns) ? p.columns.map(String).filter(Boolean) : [];
+    const colTxt = cols.length > 0 ? cols.map((c) => `"${c}"`).join(", ") : "";
+    if (isId) {
+      return colTxt
+        ? `Kolom target ${colTxt} tidak ditemukan pada tahap ini (mungkin sudah diubah nama atau dihapus di langkah sebelumnya). Langkah ini tidak berdampak; klik Edit untuk memilih kolom yang tersedia.`
+        : "Kolom target tidak ditemukan pada tahap ini. Langkah ini tidak berdampak.";
+    }
+    return colTxt
+      ? `Target column ${colTxt} no longer exists at this step (possibly renamed or dropped earlier). This step had no effect; click Edit to select an available column.`
+      : "Target column does not exist at this step. This step had no effect.";
+  }
+
+  if (diag.warning_code === "TARGET_EXISTS") {
+    const colTxt = String(p.column ?? "");
+    return isId
+      ? `Nama kolom tujuan "${colTxt}" sudah ada, sehingga penggantian nama dilewati tanpa perubahan.`
+      : `Target column name "${colTxt}" already exists, so rename was skipped with no effect.`;
+  }
+
+  if (diag.warning_code === "LAST_COLUMN") {
+    const colTxt = String(p.column ?? "");
+    return isId
+      ? `Kolom "${colTxt}" tidak dapat dihapus karena merupakan satu-satunya kolom tersisa.`
+      : `Column "${colTxt}" cannot be dropped because it is the only remaining column.`;
+  }
+
+  return isId
+    ? "Langkah ini tidak mengubah baris, kolom, atau nilai sel apa pun pada kondisi data saat ini."
+    : "This step did not modify any rows, columns, or cell values on the current data.";
 }
