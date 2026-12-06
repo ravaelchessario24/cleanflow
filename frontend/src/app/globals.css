@@ -97,9 +97,9 @@ input[type="checkbox"] {
 }
 
 .br {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 0.22em;
+  letter-spacing: -0.01em;
 }
 
 .s-bg {
