@@ -11,8 +11,8 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY app ./app
 
-RUN mkdir -p /app/data/sessions
+RUN mkdir -p /app/data/sessions && chmod -R 777 /app/data
 
-EXPOSE 8000
+EXPOSE 7860 8000
 
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
