@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: cleanflow-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    plan: free
+    envVars:
+      - key: CORS_ORIGINS
+        value: https://your-cleanflow-app.vercel.app
+      - key: MAX_UPLOAD_MB
+        value: "50"
+      - key: MAX_CACHE_ENTRIES
+        value: "6"
+      - key: SESSION_TTL_HOURS
+        value: "24"

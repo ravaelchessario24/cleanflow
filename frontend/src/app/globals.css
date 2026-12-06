@@ -1,0 +1,669 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+.lt {
+  color-scheme: light;
+  --ff: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --fm: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --r: 1px;
+  --rh: 30px;
+  --lab: 0.09em;
+
+  --bg: #ffffff;
+  --bg-panel: #fafaf9;
+  --bg-hd: #f5f5f4;
+  --bg-hover: #f5f5f4;
+  --bg-backdrop: rgba(17, 17, 17, 0.45);
+  --bd: #d6d3d1;
+  --fg: #111111;
+  --fg-mut: #6b645f;
+  --pri-bg: #111111;
+  --pri-fg: #ffffff;
+  --nl-bg: #f5e1dc;
+  --nl-fg: #8a2e1c;
+  --wn-bg: #f3e6c4;
+  --wn-fg: #6b4a00;
+  --sel-ring: #111111;
+  --bar: #111111;
+}
+
+.dk {
+  color-scheme: dark;
+  --ff: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --fm: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --r: 1px;
+  --rh: 30px;
+  --lab: 0.09em;
+
+  --bg: #0c0c0d;
+  --bg-panel: #141416;
+  --bg-hd: #1c1c1f;
+  --bg-hover: #1c1c1f;
+  --bg-backdrop: rgba(0, 0, 0, 0.72);
+  --bd: #27272a;
+  --fg: #f4f4f5;
+  --fg-mut: #a1a1aa;
+  --pri-bg: #f4f4f5;
+  --pri-fg: #0c0c0d;
+  --nl-bg: #3a1a14;
+  --nl-fg: #f0b4a6;
+  --wn-bg: #33260a;
+  --wn-fg: #e9cd85;
+  --sel-ring: #f4f4f5;
+  --bar: #f4f4f5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  font-family: var(--ff);
+  font-size: 13px;
+  line-height: 1.4;
+  background: var(--bg-panel);
+  color: var(--fg);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--sel-ring);
+  outline-offset: 1px;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--pri-bg);
+}
+
+.m {
+  font-family: var(--fm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* V1 Swiss Precision Header & Brand */
+.hdr {
+  border-bottom: 2px solid var(--fg);
+  background: var(--bg-panel);
+}
+
+.br {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+}
+
+.s-bg {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.s-panel {
+  background: var(--bg-panel);
+}
+
+.s-hd {
+  background: var(--bg-hd);
+}
+
+.mut {
+  color: var(--fg-mut);
+}
+
+.bd {
+  border: 1px solid var(--bd);
+  border-radius: var(--r);
+}
+
+.bd-b {
+  border-bottom: 1px solid var(--bd);
+}
+
+.bd-t {
+  border-top: 1px solid var(--bd);
+}
+
+.bd-r {
+  border-right: 1px solid var(--bd);
+}
+
+.bd-l {
+  border-left: 1px solid var(--bd);
+}
+
+.bd-ink-b {
+  border-bottom: 1px solid var(--fg);
+}
+
+.bd-ink-t {
+  border-top: 1px solid var(--fg);
+}
+
+.bd-notop {
+  border: 1px solid var(--bd);
+  border-top: 0;
+  border-radius: 0 0 var(--r) var(--r);
+}
+
+/* V1 Swiss Editorial Buttons: underlined ghost secondary, sharp solid ink primary */
+.b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--fg);
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.b:hover:not(:disabled) {
+  opacity: 0.72;
+}
+
+.b:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.p {
+  border-color: var(--pri-bg);
+  background: var(--pri-bg);
+  color: var(--pri-fg);
+  text-decoration: none;
+  padding: 4px 14px;
+}
+
+.p:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--pri-bg);
+}
+
+/* Borderless Swiss icon micro-buttons for pipeline reorder & delete */
+.ib {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: none;
+  color: var(--fg);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-family: var(--fm);
+  font-size: 12px;
+  line-height: 1;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ib:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.ib:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.inp {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--bd);
+  border-radius: var(--r);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--fm);
+  font-size: 12px;
+  max-width: 100%;
+}
+
+.inp-inline {
+  padding: 4px 8px;
+  border: 1px solid var(--bd);
+  border-radius: var(--r);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--fm);
+  font-size: 12px;
+  max-width: 100%;
+}
+
+.inp-s {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--bd);
+  border-radius: var(--r);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pj {
+  width: 48px;
+  text-align: center;
+  padding: 3px 4px;
+}
+
+/* Segmented controls (Theme SVG & ID/EN) */
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--bd);
+  border-radius: var(--r);
+  overflow: hidden;
+  font-size: 11px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.seg-i {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-right: 1px solid var(--bd);
+  background: var(--bg);
+  color: var(--fg-mut);
+  padding: 0 9px;
+  height: 100%;
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.seg-i:last-child {
+  border-right: 0;
+}
+
+.seg-i.on {
+  background: var(--pri-bg);
+  color: var(--pri-fg);
+}
+
+/* V1 Swiss Uppercase Tracked Tabs */
+.tb {
+  padding: 11px 10px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: var(--lab);
+  text-transform: uppercase;
+  color: var(--fg-mut);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.tb.on {
+  color: var(--fg);
+  border-bottom-color: var(--pri-bg);
+}
+
+/* V1 Swiss Left Panel Numbered Editorial Rules (01, 02, 03...) */
+.swiss-list {
+  padding: 0 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  counter-reset: n;
+}
+
+.swiss-card {
+  border: 0;
+  border-top: 1px solid var(--fg);
+  background: none;
+  border-radius: 0;
+  padding: 14px 0 16px;
+  counter-increment: n;
+}
+
+.swiss-card:first-child {
+  border-top: 0;
+}
+
+.swiss-card::before {
+  content: counter(n, decimal-leading-zero);
+  display: block;
+  margin-bottom: 8px;
+  font: 300 28px/1 var(--fm);
+  color: var(--fg);
+}
+
+.rt {
+  font-family: var(--fm);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: var(--lab);
+  text-transform: uppercase;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.lbh {
+  background: none;
+  border-top: 1px solid var(--fg);
+  padding: 10px 16px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: var(--lab);
+  text-transform: uppercase;
+}
+
+.acc-btn {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+  gap: 8px;
+}
+
+/* V1 Swiss Toolbar */
+.tbar {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--fg);
+  background: var(--bg-panel);
+  font-size: 12px;
+}
+
+.tbar-val {
+  font-family: var(--fm);
+  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+/* Tables (Recent Datasets & Audit Modal) */
+.cf-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.cf-table th {
+  padding: 9px 12px;
+  border-bottom: 1.5px solid var(--fg);
+  text-align: left;
+  font-family: var(--fm);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: var(--lab);
+  text-transform: uppercase;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.cf-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--bd);
+  text-align: left;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* V1 Swiss Data Grid: horizontal rules only, crisp 1.5px ink header, borderless type tags */
+.grid-table {
+  border-collapse: collapse;
+  min-width: 100%;
+  width: max-content;
+}
+
+.grid-table th,
+.grid-table td {
+  height: var(--rh);
+  padding: 0 10px;
+  border-bottom: 1px solid var(--bd);
+  border-right: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  font-family: var(--fm);
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+
+.grid-table td.cell-text {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.grid-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  border-bottom: 1.5px solid var(--fg);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: var(--lab);
+  text-transform: uppercase;
+  text-align: left;
+  user-select: none;
+}
+
+.grid-table th.col-clickable {
+  cursor: pointer;
+}
+
+.grid-table th.col-active {
+  box-shadow: inset 0 -2px 0 var(--sel-ring);
+}
+
+.grid-table td {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.grid-table td.rn,
+.grid-table th.rn {
+  text-align: right;
+  color: var(--fg-mut);
+  width: 44px;
+  min-width: 44px;
+}
+
+.grid-table td.num {
+  text-align: right;
+}
+
+/* V1 Swiss borderless typographic type tag */
+.tg {
+  display: inline-block;
+  border: 0;
+  background: transparent;
+  color: var(--fg-mut);
+  font-size: 9px;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  padding: 0;
+  margin-left: 8px;
+  font-weight: 500;
+  vertical-align: middle;
+}
+
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--fg-mut);
+  padding: 0 3px;
+  margin-left: 4px;
+  font-family: var(--fm);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.sort-btn:hover,
+.sort-btn.active {
+  color: var(--fg);
+}
+
+.hl .nl {
+  background: var(--nl-bg);
+  color: var(--nl-fg);
+}
+
+.hl .wn {
+  background: var(--wn-bg);
+  color: var(--wn-fg);
+}
+
+/* V1 Swiss Horizontal Editorial Column Inspector Stats */
+.swiss-dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 26px;
+  margin: 10px 0 0;
+}
+
+.swiss-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.swiss-stat dt {
+  font-family: var(--fm);
+  font-size: 10px;
+  letter-spacing: var(--lab);
+  text-transform: uppercase;
+  color: var(--fg-mut);
+}
+
+.swiss-stat dd {
+  margin: 0;
+  font-family: var(--fm);
+  font-variant-numeric: tabular-nums;
+  font-size: 20px;
+  font-weight: 300;
+  line-height: 1.15;
+  color: var(--fg);
+  text-align: left;
+}
+
+.swiss-stat dd.stat-compact {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hist {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  border-bottom: 1px solid var(--bd);
+}
+
+.bar {
+  flex: 1;
+  background: var(--bar);
+  min-width: 6px;
+}
+
+/* V1 Swiss Pipeline Step list & borderless code preview */
+.swiss-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 0;
+  border-top: 1px solid var(--bd);
+  background: none;
+  border-radius: 0;
+  padding: 10px 0;
+  font-size: 11px;
+}
+
+.swiss-step:first-child {
+  border-top: 0;
+}
+
+.cdp {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--fm);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* V1 Swiss Precision Hover Tooltips */
+.tip-dotted {
+  display: inline-flex;
+  align-items: center;
+  border-bottom: 1px dotted var(--fg-mut);
+  cursor: help;
+}
+
+.cf-tooltip {
+  position: fixed;
+  z-index: 9999;
+  width: 264px;
+  max-width: calc(100vw - 24px);
+  padding: 8px 10px;
+  border: 1px solid var(--fg);
+  border-radius: var(--r);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--ff);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.48;
+  letter-spacing: normal;
+  text-transform: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+}
+
+.dk .cf-tooltip {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+}

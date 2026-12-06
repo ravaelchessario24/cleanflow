@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+import json
+import shutil
+import time
+import uuid
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from app.config import MAX_CACHE_ENTRIES, SESSION_TTL_HOURS
+from app.engine.ingestion import inspect_excel_sheets, load_dataframe
+from app.engine.profiler import profile_dataframe
+
+
+BASE_DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "sessions"
+_CLEANUP_INTERVAL_SECS = 600.0
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _utc_now_iso() -> str:
+    return _utc_now().isoformat()
+
+
+def _sanitize_client_id(raw: str | None) -> str:
+    cleaned = "".join(ch for ch in (raw or "") if ch.isalnum() or ch in ("-", "_"))[:64]
+    return cleaned or "default"
+
+
+class SessionStore:
+    def __init__(
+        self,
+        base_dir: Path | None = None,
+        max_cache_entries: int | None = None,
+        ttl_hours: float | None = None,
+    ) -> None:
+        self.base_dir = base_dir or BASE_DATA_DIR
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        self.max_cache_entries = max_cache_entries if max_cache_entries is not None else MAX_CACHE_ENTRIES
+        self.ttl_hours = ttl_hours if ttl_hours is not None else SESSION_TTL_HOURS
+        self._cache: OrderedDict[str, tuple[pd.DataFrame, dict[str, Any]]] = OrderedDict()
+        self._last_cleanup: float = 0.0
+
+    def _session_dir(self, session_id: str) -> Path:
+        safe_id = "".join(ch for ch in session_id if ch.isalnum() or ch in ("-", "_"))
+        if not safe_id:
+            raise ValueError("Invalid session_id")
+        return self.base_dir / safe_id
+
+    def _cache_put(self, session_id: str, raw_df: pd.DataFrame, raw_profile: dict[str, Any]) -> None:
+        self._cache[session_id] = (raw_df, raw_profile)
+        self._cache.move_to_end(session_id)
+        while len(self._cache) > self.max_cache_entries:
+            self._cache.popitem(last=False)
+
+    def cleanup_expired_sessions(self, force: bool = False) -> int:
+        now_mono = time.monotonic()
+        if not force and (now_mono - self._last_cleanup) < _CLEANUP_INTERVAL_SECS:
+            return 0
+        self._last_cleanup = now_mono
+
+        if not self.base_dir.exists():
+            return 0
+        cutoff = _utc_now() - timedelta(hours=self.ttl_hours)
+        removed = 0
+        for child in list(self.base_dir.iterdir()):
+            if not child.is_dir():
+                continue
+            meta_path = child / "meta.json"
+            try:
+                if meta_path.exists():
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    ts_str = str(meta.get("updated_at") or meta.get("created_at") or "")
+                    ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=timezone.utc)
+                else:
+                    ts = datetime.fromtimestamp(child.stat().st_mtime, tz=timezone.utc)
+                if ts < cutoff:
+                    self._cache.pop(child.name, None)
+                    shutil.rmtree(child, ignore_errors=True)
+                    removed += 1
+            except Exception:
+                continue
+        return removed
+
+    def create_session_from_file(
+        self,
+        source_path: Path,
+        original_filename: str,
+        file_type: str,
+        delimiter: str = "auto",
+        sheet_name: str | None = None,
+        has_header: bool = True,
+        client_id: str = "default",
+    ) -> tuple[dict[str, Any], pd.DataFrame, dict[str, Any], list[dict[str, Any]]]:
+        self.cleanup_expired_sessions()
+        owner_id = _sanitize_client_id(client_id)
+        session_id = uuid.uuid4().hex[:12]
+        sdir = self._session_dir(session_id)
+        sdir.mkdir(parents=True, exist_ok=True)
+
+        ext = file_type.lower().lstrip(".")
+        raw_dest = sdir / f"raw_data.{ext}"
+        if source_path.resolve() != raw_dest.resolve():
+            raw_dest.write_bytes(source_path.read_bytes())
+
+        available_sheets: list[str] = []
+        if ext in ("xlsx", "xls"):
+            available_sheets = inspect_excel_sheets(raw_dest)
+
+        raw_df, resolved_delim, resolved_sheet, resolved_encoding = load_dataframe(
+            raw_dest,
+            file_type=ext,
+            delimiter=delimiter,
+            sheet_name=sheet_name,
+            has_header=has_header,
+        )
+        raw_profile = profile_dataframe(raw_df)
+        now_iso = _utc_now_iso()
+
+        meta: dict[str, Any] = {
+            "session_id": session_id,
+            "client_id": owner_id,
+            "filename": original_filename,
+            "file_type": ext,
+            "raw_file": raw_dest.name,
+            "delimiter": resolved_delim,
+            "encoding": resolved_encoding,
+            "sheet_name": resolved_sheet,
+            "available_sheets": available_sheets,
+            "has_header": has_header,
+            "row_count": raw_profile["row_count"],
+            "col_count": raw_profile["col_count"],
+            "quality_score": raw_profile["quality_score"],
+            "step_count": 0,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        (sdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        (sdir / "pipeline.json").write_text("[]", encoding="utf-8")
+
+        self._cache_put(session_id, raw_df, raw_profile)
+        return meta, raw_df, raw_profile, []
+
+    def _read_owned_meta(self, session_id: str, client_id: str) -> tuple[Path, dict[str, Any]]:
+        sdir = self._session_dir(session_id)
+        meta_path = sdir / "meta.json"
+        if not meta_path.exists():
+            raise FileNotFoundError(f"Session not found: {session_id}")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        expected = _sanitize_client_id(client_id)
+        owner = _sanitize_client_id(meta.get("client_id"))
+        if owner != expected:
+            raise FileNotFoundError(f"Session not found: {session_id}")
+        return sdir, meta
+
+    def load_session(
+        self, session_id: str, client_id: str = "default"
+    ) -> tuple[dict[str, Any], pd.DataFrame, dict[str, Any], list[dict[str, Any]]]:
+        sdir, meta = self._read_owned_meta(session_id, client_id)
+        pipeline_path = sdir / "pipeline.json"
+        steps = json.loads(pipeline_path.read_text(encoding="utf-8")) if pipeline_path.exists() else []
+
+        if session_id in self._cache:
+            self._cache.move_to_end(session_id)
+            raw_df, raw_profile = self._cache[session_id]
+        else:
+            raw_path = sdir / meta["raw_file"]
+            raw_df, _, _, resolved_enc = load_dataframe(
+                raw_path,
+                file_type=meta["file_type"],
+                delimiter=meta.get("delimiter", ","),
+                sheet_name=meta.get("sheet_name"),
+                has_header=bool(meta.get("has_header", True)),
+            )
+            if not meta.get("encoding"):
+                meta["encoding"] = resolved_enc
+            raw_profile = profile_dataframe(raw_df)
+            self._cache_put(session_id, raw_df, raw_profile)
+
+        return meta, raw_df, raw_profile, steps
+
+    def save_pipeline(
+        self, session_id: str, steps: list[dict[str, Any]], client_id: str = "default"
+    ) -> list[dict[str, Any]]:
+        sdir, _ = self._read_owned_meta(session_id, client_id)
+        normalized: list[dict[str, Any]] = []
+        for s in steps:
+            normalized.append(
+                {
+                    "id": s.get("id") or uuid.uuid4().hex[:8],
+                    "op": str(s["op"]),
+                    "params": dict(s.get("params") or {}),
+                    "enabled": bool(s.get("enabled", True)),
+                }
+            )
+        (sdir / "pipeline.json").write_text(json.dumps(normalized, indent=2), encoding="utf-8")
+        return normalized
+
+    def update_session_summary(
+        self,
+        session_id: str,
+        current_profile: dict[str, Any],
+        steps: list[dict[str, Any]],
+        client_id: str = "default",
+    ) -> None:
+        sdir, meta = self._read_owned_meta(session_id, client_id)
+        meta["row_count"] = int(current_profile["row_count"])
+        meta["col_count"] = int(current_profile["col_count"])
+        meta["quality_score"] = int(current_profile["quality_score"])
+        meta["step_count"] = sum(1 for s in steps if s.get("enabled", True))
+        meta["updated_at"] = _utc_now_iso()
+        (sdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    def list_recent_sessions(self, client_id: str = "default", limit: int = 20) -> list[dict[str, Any]]:
+        self.cleanup_expired_sessions()
+        if not self.base_dir.exists():
+            return []
+        expected = _sanitize_client_id(client_id)
+        items: list[dict[str, Any]] = []
+        for child in self.base_dir.iterdir():
+            if not child.is_dir():
+                continue
+            meta_path = child / "meta.json"
+            if not meta_path.exists():
+                continue
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if _sanitize_client_id(meta.get("client_id")) != expected:
+                    continue
+                items.append(
+                    {
+                        "session_id": meta["session_id"],
+                        "filename": meta["filename"],
+                        "file_type": meta.get("file_type", "csv"),
+                        "sheet_name": meta.get("sheet_name"),
+                        "row_count": int(meta.get("row_count", 0)),
+                        "col_count": int(meta.get("col_count", 0)),
+                        "quality_score": int(meta.get("quality_score", 0)),
+                        "step_count": int(meta.get("step_count", 0)),
+                        "updated_at": str(meta.get("updated_at") or meta.get("created_at") or ""),
+                    }
+                )
+            except Exception:
+                continue
+        items.sort(key=lambda x: x["updated_at"], reverse=True)
+        return items[:limit]
+
+    def delete_session(self, session_id: str, client_id: str = "default") -> bool:
+        try:
+            sdir, _ = self._read_owned_meta(session_id, client_id)
+        except FileNotFoundError:
+            return False
+        self._cache.pop(session_id, None)
+        shutil.rmtree(sdir, ignore_errors=True)
+        return True
+
+
+store = SessionStore()
