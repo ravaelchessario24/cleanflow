@@ -39,7 +39,7 @@ export function HeaderBar({
             cursor: workspace ? "pointer" : "default",
           }}
         >
-          CLEANFLOW
+          CleanFlow
         </button>
 
         {!workspace ? (
