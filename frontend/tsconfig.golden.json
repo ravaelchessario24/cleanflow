@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "./.golden-dist",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "target": "ES2020",
+    "esModuleInterop": true,
+    "isolatedModules": false,
+    "incremental": false,
+    "rootDir": "."
+  },
+  "include": [
+    "src/lib/local/**/*.ts",
+    "tests/golden_runner.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

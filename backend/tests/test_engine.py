@@ -124,18 +124,27 @@ def test_nlp_output_column_and_exact_codegen_execution_parity(tmp_path: Path) ->
     assert script_df["price_str"].tolist() == cleaned_engine["price_str"].tolist()
 
 
-def test_real_cosmetic_csv_if_present() -> None:
-    real_csv = Path(r"c:\Users\ravae\Downloads\E-commerce  cosmetic dataset.csv")
-    if not real_csv.exists():
-        return
-    df, delim, _, enc = load_dataframe(real_csv, "csv")
+def test_broken_utf8_mojibake_url_and_text_profiling(tmp_path: Path) -> None:
+    # Synthesize a portable UTF-8 CSV containing literal replacement bytes (EF BF BD),
+    # valid UTF-8 non-ASCII characters, URL column, and free-text NLP columns.
+    rows = [
+        b"title-href,product_name,ingredients",
+        b"https://shop.example.com/p/1,Hydrating Cr\xc3\xa8me Serum \xef\xbf\xbd 50ml daily moisturizer for dry skin,Aqua Glycerin Niacinamide Ceramide NP Tocopherol Panthenol",
+        b"https://shop.example.com/p/2,Gentle Foaming Cleanser \xef\xbf\xbd sulfate free wash for sensitive skin,Aqua Cocamidopropyl Betaine Glycerin Sodium Hyaluronate Allantoin",
+        b"https://shop.example.com/p/3,Brightening Vitamin C Essence \xef\xbf\xbd antioxidant glow serum 30ml,Aqua Ascorbic Acid Ferulic Acid Glycerin Propanediol Tocopherol",
+        b"https://shop.example.com/p/4,Soothing Barrier Gel Cream \xef\xbf\xbd lightweight hydration formula 100ml,Aqua Centella Asiatica Extract Panthenol Madecassoside Squalane",
+    ]
+    csv_path = tmp_path / "synthetic_cosmetics.csv"
+    csv_path.write_bytes(b"\n".join(rows) + b"\n")
+
+    df, delim, _, enc = load_dataframe(csv_path, "csv")
     assert delim == ","
     assert enc == "utf-8"
-    assert df.shape == (12615, 15)
+    assert df.shape == (4, 3)
     # Ensure no cp1252 mojibake sequences were produced from broken UTF-8 bytes
     assert not df["product_name"].astype("string").str.contains("ï¿½", na=False).any()
 
-    # NLP cleansing should also strip unicode replacement chars cleanly
+    # NLP cleansing should strip unicode replacement chars cleanly
     cleaned = apply_step(
         df,
         "nlp_cleansing",
@@ -148,6 +157,25 @@ def test_real_cosmetic_csv_if_present() -> None:
     assert col_map["title-href"]["logical_type"] == "URL"
     assert col_map["product_name"]["logical_type"] == "TEXT"
     assert col_map["ingredients"]["logical_type"] == "TEXT"
+
+
+def test_pipeline_step_diagnostics_missing_column_and_noop() -> None:
+    from app.engine.pipeline import execute_pipeline_with_diagnostics
+
+    df = pd.DataFrame({"city": ["Jakarta", "Bandung"], "price": [100, 200]})
+    steps = [
+        {"id": "s1", "op": "rename_column", "params": {"column": "city", "new_name": "kota"}, "enabled": True},
+        {"id": "s2", "op": "change_case", "params": {"column": "city", "case_type": "upper"}, "enabled": True},
+        {"id": "s3", "op": "trim_whitespace", "params": {"column": "kota"}, "enabled": True},
+    ]
+    cleaned, diags = execute_pipeline_with_diagnostics(df, steps)
+    assert list(cleaned.columns) == ["kota", "price"]
+    assert diags[0]["status"] == "ok"
+    assert diags[1]["status"] == "warning"
+    assert diags[1]["warning_code"] == "MISSING_COLUMN"
+    assert diags[1]["available_columns"] == ["kota", "price"]
+    assert diags[2]["status"] == "warning"
+    assert diags[2]["warning_code"] == "NO_EFFECT"
 
 
 def test_sample_hr_multisheet_xlsx_and_high_null_ratio(tmp_path: Path) -> None:

@@ -10,6 +10,7 @@ backend/data/sessions/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/.golden-dist/
 *.tsbuildinfo
 *.log
 

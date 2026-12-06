@@ -6,13 +6,15 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:golden": "tsc -p tsconfig.golden.json && node .golden-dist/tests/golden_runner.js"
   },
   "dependencies": {
     "next": "^15.2.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "xlsx": "^0.18.5"
+    "read-excel-file": "^9.3.24",
+    "write-excel-file": "4.1.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

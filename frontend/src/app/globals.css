@@ -610,8 +610,8 @@ input[type="checkbox"] {
 /* V1 Swiss Pipeline Step list & borderless code preview */
 .swiss-step {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   border: 0;
   border-top: 1px solid var(--bd);
   background: none;
@@ -622,6 +622,72 @@ input[type="checkbox"] {
 
 .swiss-step:first-child {
   border-top: 0;
+}
+
+.swiss-step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ib-txt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: none;
+  color: var(--fg);
+  height: 22px;
+  padding: 0 5px;
+  font-family: var(--fm);
+  font-size: 10.5px;
+  line-height: 1;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ib-txt:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.ib-txt:disabled {
+  opacity: 0.28;
+  cursor: default;
+  text-decoration: none;
+}
+
+.warn-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border: 1px solid var(--wn-fg);
+  border-radius: var(--r);
+  background: var(--wn-bg);
+  color: var(--wn-fg);
+  font-family: var(--fm);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  flex-shrink: 0;
+}
+
+.step-editor {
+  border: 1px solid var(--bd);
+  border-top: 1.5px solid var(--fg);
+  border-radius: var(--r);
+  background: var(--bg);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .cdp {

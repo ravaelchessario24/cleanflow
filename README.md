@@ -12,26 +12,26 @@ Full HD demo video: [docs/cleanflow_demo.mp4](docs/cleanflow_demo.mp4)
 
 CleanFlow supports two execution modes from the same codebase:
 
-- **In-Browser Mode (GitHub Pages / Static Hosting):** Runs profiling, all 20 cleaning and NLP operations, IndexedDB session history, Pandas code generation, and CSV / Excel / Python / JSON exports directly inside the browser with zero server cold start and private local processing.
+- **In-Browser Mode (GitHub Pages / Static Hosting):** Runs profiling, all 21 cleaning and NLP operations, IndexedDB session history, pipeline hash caching, Pandas code generation, and CSV / Excel / Python / JSON exports directly inside the browser with zero server cold start and private local processing.
 - **Full-Stack Mode (Local or Self-Hosted Docker):** Connects the Next.js frontend to the FastAPI + Pandas + PyArrow backend (`backend/`) for server-side processing, Pytest-verified pipeline execution, and Apache Parquet export.
 
 ## What It Does
 
-- **File Ingestion:** Supports `.csv` (automatic delimiter detection and UTF-8 / `cp1252` encoding handling) and multi-sheet `.xlsx` workbooks, plus a built-in demo dataset for quick testing.
+- **File Ingestion:** Supports `.csv` (automatic delimiter detection and UTF-8 / `cp1252` encoding handling) and multi-sheet `.xlsx` workbooks (legacy `.xls` files are rejected with a clear message), plus a built-in demo dataset for quick testing.
 - **Automatic Profiling:** Detects column types (`INT`, `FLT`, `STR`, `TEXT`, `URL`, `DATE`, `BOOL`, `MIXED`), missing values, skewness, IQR outliers, duplicate rows, whitespace or casing inconsistencies, and free-text NLP columns.
 - **Interactive Data Grid:** Adjustable rows per page (`5`, `10`, `15`, `25`, `50`, `100`), search, column sorting, page jump, horizontal scroll controls, anomaly highlighting, and a Column Inspector with distribution charts and hover explanations.
 - **Cleaning and Preprocessing Tools:**
   - Row filtering (`=`, `!=`, `>`, `>=`, `<`, `<=`, contains, not contains, empty, non-empty; keep or remove matching rows).
   - Missing value handling (drop rows, median, mean, mode, constant, forward fill, backward fill).
   - Duplicate removal and outlier handling (IQR or Z-Score winsorizing and removal).
-  - Excel-style text and column tools: `TRIM` (edge and internal spaces), `LEN` (character length column), `Split Column` (Text to Columns), `Merge Columns` (CONCAT), currency parsing, ISO date formatting, find and replace (plain text or regex), header `snake_case`, rename, type cast, and drop column.
+  - Excel-style text and column tools: `TRIM` (edge and internal spaces), `LEN` (character length column), `Split Column` (Text to Columns), `Merge Columns` (CONCAT), currency parsing, column-aware ISO date formatting, find and replace (plain text or validated regex), header `snake_case`, rename, type cast, and drop column.
   - NLP text preprocessing: case folding, noise and symbol cleansing, Indonesian and English stopword removal, and minimum token length filtering, with an option to write results into a new column.
-- **Reproducible Pipeline and Export:** Toggle, reorder, delete, reset, or import JSON recipes. Export cleaned data to `.csv`, `.xlsx`, or `.parquet` (backend mode), along with an audit comparison table and executable `.py` script.
+- **Reproducible Pipeline and Export:** Edit step parameters in place, toggle, reorder, delete, inspect missing-column or no-op warnings, confirm before reset, or import validated JSON recipes. Export cleaned data to `.csv`, `.xlsx`, or `.parquet` (backend mode), along with an audit comparison table and executable `.py` script.
 - **Privacy and Interface:** Per-browser session isolation (`X-Client-ID` in backend mode, IndexedDB in browser mode), Light and Dark themes, Indonesian and English localization, and a built-in quick guide.
 
 ## Tech Stack
 
-- **Frontend and In-Browser Engine:** Next.js 15, React 19, TypeScript, Tailwind CSS, SheetJS (`xlsx`), IndexedDB
+- **Frontend and In-Browser Engine:** Next.js 15, React 19, TypeScript, Tailwind CSS, `read-excel-file`, `write-excel-file`, IndexedDB
 - **Backend (Full-Stack Mode):** Python 3.12+, FastAPI, Pandas, NumPy, OpenPyXL, PyArrow, Pydantic v2, Pytest
 
 ## Run Locally

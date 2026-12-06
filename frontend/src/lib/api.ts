@@ -35,6 +35,7 @@ export interface GridQueryOptions {
   search?: string;
   sortBy?: string | null;
   sortDir?: "asc" | "desc" | null;
+  signal?: AbortSignal;
 }
 
 function clientHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -177,6 +178,7 @@ export async function fetchWorkspace(
   const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/workspace?${params}`, {
     cache: "no-store",
     headers: clientHeaders(),
+    signal: opts.signal,
   });
   return handleResponse<WorkspaceResponse>(res);
 }
@@ -194,6 +196,7 @@ export async function updateSessionPipeline(
     method: "PUT",
     headers: clientHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ steps }),
+    signal: opts.signal,
   });
   return handleResponse<WorkspaceResponse>(res);
 }
@@ -209,6 +212,7 @@ export async function applySafeTrim(
   const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/safe-trim?${params}`, {
     method: "POST",
     headers: clientHeaders(),
+    signal: opts.signal,
   });
   return handleResponse<WorkspaceResponse>(res);
 }

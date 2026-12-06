@@ -117,7 +117,10 @@ def load_dataframe(
             df.columns = _deduplicate_columns(list(df.columns))
         return df, resolved_delim, None, encoding
 
-    if ft in ("xlsx", "xls"):
+    if ft == "xls":
+        raise ValueError("Legacy .xls format is not supported. Please convert the workbook to .xlsx or .csv.")
+
+    if ft == "xlsx":
         sheets = inspect_excel_sheets(file_path)
         resolved_sheet = sheet_name if sheet_name and sheet_name in sheets else (sheets[0] if sheets else None)
         df = pd.read_excel(
@@ -134,4 +137,4 @@ def load_dataframe(
             df.columns = _deduplicate_columns(list(df.columns))
         return df, ",", resolved_sheet, "utf-8"
 
-    raise ValueError(f"Unsupported file format: {file_type}")
+    raise ValueError(f"Unsupported file format: {file_type}. Upload a .csv or .xlsx file.")

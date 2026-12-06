@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from app.engine.transformers import STOPWORDS_EN, STOPWORDS_ID
@@ -51,7 +52,7 @@ def _step_comment(op: str, params: dict[str, Any], lang: str) -> str:
     if op == "drop_duplicates":
         subset = params.get("subset")
         keep = params.get("keep", "first")
-        if subset:
+        if subset and subset != "__all__":
             cols_txt = ", ".join(subset) if isinstance(subset, list) else str(subset)
             return f"Deduplikasi pada {cols_txt} (keep={keep})" if is_id else f"Drop duplicates on {cols_txt} (keep={keep})"
         return f"Hapus baris duplikat identik (keep={keep})" if is_id else f"Drop exact duplicate rows (keep={keep})"
@@ -143,13 +144,27 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
                 num_v = float(raw_val)
             except (TypeError, ValueError):
                 return []
-            expr = f"(pd.to_numeric(df[{c}], errors=\"coerce\") {sym} {num_v}).fillna(False)"
+            if not math.isfinite(num_v):
+                return []
+            expr = f'(pd.to_numeric(df[{c}], errors="coerce") {sym} {num_v}).fillna(False)'
         elif operator in ("eq", "neq"):
-            try:
-                num_v = float(raw_val)
-                eq_expr = f'(pd.to_numeric(df[{c}], errors="coerce") == {num_v}).fillna(False) if pd.api.types.is_numeric_dtype(df[{c}]) else df[{c}].astype("string").str.strip().str.lower().eq({_q(str(raw_val).strip().lower())}).fillna(False)'
-            except (TypeError, ValueError):
-                eq_expr = f'df[{c}].astype("string").str.strip().str.lower().eq({_q(str(raw_val).strip().lower())}).fillna(False)'
+            str_expr = f'df[{c}].astype("string").str.strip().str.lower().eq({_q(str(raw_val).strip().lower())}).fillna(False)'
+            num_v: float | None = None
+            if str(raw_val).strip() != "":
+                try:
+                    parsed = float(raw_val)
+                    if math.isfinite(parsed):
+                        num_v = parsed
+                except (TypeError, ValueError):
+                    num_v = None
+            if num_v is not None:
+                eq_expr = (
+                    f'(pd.to_numeric(df[{c}], errors="coerce") == {num_v}).fillna(False) '
+                    f"if (pd.api.types.is_numeric_dtype(df[{c}]) and not pd.api.types.is_bool_dtype(df[{c}])) "
+                    f"else {str_expr}"
+                )
+            else:
+                eq_expr = str_expr
             expr = eq_expr if operator == "eq" else f"~({eq_expr})"
         elif operator in ("contains", "not_contains"):
             base = f'df[{c}].astype("string").str.contains({_q(str(raw_val))}, case=False, na=False, regex=False)'
@@ -158,7 +173,7 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
             return []
 
         return [
-            f"_mask = {expr}",
+            f"_mask = ({expr}).fillna(False).to_numpy(dtype=bool)",
             "df = df.loc[_mask].reset_index(drop=True)" if mode == "keep" else "df = df.loc[~_mask].reset_index(drop=True)",
         ]
 
@@ -175,17 +190,56 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
         if method == "bfill":
             return [f"df[{c}] = df[{c}].bfill()"]
         if method == "constant":
-            return [f"df[{c}] = df[{c}].fillna({_q(str(params.get('value', '')))})"]
+            raw_fill = str(params.get("value", ""))
+            num_fill: float | None = None
+            if raw_fill.strip() != "":
+                try:
+                    parsed = float(raw_fill)
+                    if math.isfinite(parsed):
+                        num_fill = parsed
+                except (TypeError, ValueError):
+                    num_fill = None
+            if num_fill is not None:
+                if num_fill.is_integer():
+                    int_lit = int(num_fill)
+                    return [
+                        f"if pd.api.types.is_numeric_dtype(df[{c}]) and not pd.api.types.is_bool_dtype(df[{c}]):",
+                        f"    df[{c}] = df[{c}].fillna({int_lit})",
+                        "else:",
+                        f"    df[{c}] = df[{c}].fillna({_q(raw_fill)})",
+                    ]
+                return [
+                    f"if pd.api.types.is_numeric_dtype(df[{c}]) and not pd.api.types.is_bool_dtype(df[{c}]):",
+                    f'    df[{c}] = (df[{c}].astype("float64") if pd.api.types.is_integer_dtype(df[{c}]) else df[{c}]).fillna({num_fill})',
+                    "else:",
+                    f"    df[{c}] = df[{c}].fillna({_q(raw_fill)})",
+                ]
+            return [
+                f"if pd.api.types.is_numeric_dtype(df[{c}]) and not pd.api.types.is_bool_dtype(df[{c}]):",
+                f'    df[{c}] = df[{c}].astype("string").fillna({_q(raw_fill)})',
+                "else:",
+                f"    df[{c}] = df[{c}].fillna({_q(raw_fill)})",
+            ]
         if method == "mode":
-            return [f"df[{c}] = df[{c}].fillna(df[{c}].mode().iloc[0])"]
-        if method == "mean":
-            return [f"df[{c}] = df[{c}].fillna(pd.to_numeric(df[{c}], errors=\"coerce\").mean())"]
-        return [f"df[{c}] = df[{c}].fillna(pd.to_numeric(df[{c}], errors=\"coerce\").median())"]
+            return [
+                f"_modes = df[{c}].dropna().mode()",
+                "if len(_modes) > 0:",
+                f"    df[{c}] = df[{c}].fillna(_modes.iloc[0])",
+            ]
+        stat_fn = "mean" if method == "mean" else "median"
+        return [
+            f'_num = pd.to_numeric(df[{c}], errors="coerce")',
+            "if _num.notna().any():",
+            f"    _filled = _num.fillna(float(_num.{stat_fn}()))",
+            f'    df[{c}] = _filled.astype("int64") if (pd.api.types.is_numeric_dtype(df[{c}]) and not pd.api.types.is_bool_dtype(df[{c}]) and bool((_filled % 1 == 0).all())) else _filled',
+        ]
 
     if op == "drop_duplicates":
         subset = params.get("subset")
         keep = params.get("keep", "first")
-        if isinstance(subset, str) and subset != "__all__":
+        if keep not in ("first", "last"):
+            keep = "first"
+        if isinstance(subset, str) and subset and subset != "__all__":
             subset = [subset]
         if isinstance(subset, list) and subset:
             return [f"df = df.drop_duplicates(subset={json.dumps(subset)}, keep={_q(keep)}).reset_index(drop=True)"]
@@ -195,18 +249,28 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
         c = _q(col)
         method = str(params.get("method", "iqr")).lower()
         action = str(params.get("action", "winsorize")).lower()
-        lines: list[str] = []
+        lines: list[str] = [
+            f'_num = pd.to_numeric(df[{c}], errors="coerce")',
+            "_valid = _num.dropna()",
+            "if len(_valid) >= 4:",
+        ]
         if method == "zscore":
-            lines.append(f"mean_v, std_v = df[{c}].mean(), df[{c}].std()")
-            lines.append("lower_b, upper_b = mean_v - 3 * std_v, mean_v + 3 * std_v")
+            lines.append("    mean_v, std_v = float(_valid.mean()), float(_valid.std())")
+            lines.append("    if pd.notna(std_v) and std_v > 0:")
+            lines.append("        lower_b, upper_b = mean_v - 3.0 * std_v, mean_v + 3.0 * std_v")
         else:
-            lines.append(f"q1, q3 = df[{c}].quantile(0.25), df[{c}].quantile(0.75)")
-            lines.append("iqr = q3 - q1")
-            lines.append("lower_b, upper_b = q1 - 1.5 * iqr, q3 + 1.5 * iqr")
+            lines.append("    q1, q3 = float(_valid.quantile(0.25)), float(_valid.quantile(0.75))")
+            lines.append("    iqr = q3 - q1")
+            lines.append("    if iqr > 0:")
+            lines.append("        lower_b, upper_b = q1 - 1.5 * iqr, q3 + 1.5 * iqr")
+
         if action == "remove":
-            lines.append(f"df = df[df[{c}].isna() | df[{c}].between(lower_b, upper_b)].reset_index(drop=True)")
+            lines.append("        df = df[_num.isna() | _num.between(lower_b, upper_b)].reset_index(drop=True)")
         else:
-            lines.append(f"df[{c}] = df[{c}].clip(lower=lower_b, upper=upper_b)")
+            lines.append("        _clipped = _num.clip(lower=lower_b, upper=upper_b)")
+            lines.append(
+                f'        df[{c}] = _clipped.round().astype("int64") if (pd.api.types.is_integer_dtype(df[{c}]) and not pd.api.types.is_bool_dtype(df[{c}]) and not _clipped.isna().any()) else _clipped'
+            )
         return lines
 
     if op == "trim_whitespace":
@@ -219,7 +283,7 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
                 ]
             return [
                 'for c in df.select_dtypes(include=["object", "string"]).columns:',
-                "    df[c] = df[c].str.strip()",
+                "    df[c] = df[c].map(lambda v: v.strip() if isinstance(v, str) else v)",
             ]
         c = _q(col)
         if collapse_internal:
@@ -240,65 +304,82 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
     if op == "parse_currency":
         c = _q(col)
         return [
-            f"_parsed = pd.Series([parse_numeric_value(v) for v in df[{c}].tolist()], index=df.index, dtype=\"float64\")",
-            'df[' + c + '] = _parsed.astype("int64") if (_parsed.notna().all() and (_parsed % 1 == 0).all()) else _parsed',
+            f'_parsed = pd.Series([parse_numeric_value(v) for v in df[{c}].tolist()], index=df.index, dtype="float64")',
+            f'df[{c}] = _parsed.astype("int64") if (len(_parsed) > 0 and _parsed.notna().all() and bool((_parsed % 1 == 0).all())) else _parsed',
         ]
 
     if op == "standardize_date":
         c = _q(col)
-        return [f'df[{c}] = pd.to_datetime(df[{c}], dayfirst=True, format="mixed", errors="coerce").dt.strftime("%Y-%m-%d")']
+        return [f"df[{c}] = standardize_date_series(df[{c}], keep_invalid=True)"]
 
     if op == "replace_text":
         c = _q(col)
-        find_s = _q(str(params.get("find", "")))
+        find_raw = str(params.get("find", ""))
+        if find_raw == "":
+            return []
+        find_s = _q(find_raw)
         repl_s = _q(str(params.get("replace", "")))
-        regex_flag = "True" if params.get("regex") else "False"
-        return [f'df[{c}] = df[{c}].astype("string").str.replace({find_s}, {repl_s}, regex={regex_flag})']
+        if params.get("regex"):
+            return [
+                f"_rx = re.compile({find_s})",
+                f"df[{c}] = df[{c}].map(lambda v: _rx.sub({repl_s}, v) if isinstance(v, str) else v)",
+            ]
+        return [f"df[{c}] = df[{c}].map(lambda v: v.replace({find_s}, {repl_s}) if isinstance(v, str) else v)"]
 
     if op == "snake_case_headers":
-        return [
-            "df.columns = (",
-            "    df.columns.astype(str).str.strip()",
-            '    .str.replace(r"([a-z0-9])([A-Z])", r"\\1_\\2", regex=True)',
-            '    .str.replace(r"[^a-zA-Z0-9]+", "_", regex=True)',
-            '    .str.strip("_").str.lower()',
-            ")",
-        ]
+        return ["df.columns = _snake_case_columns(df.columns)"]
 
     if op == "rename_column":
-        return [f"df = df.rename(columns={{{_q(col)}: {_q(str(params.get('new_name', '')))}}})"]
+        new_name = str(params.get("new_name", "")).strip()
+        if not new_name:
+            return []
+        return [
+            f"if {_q(col)} in df.columns and {_q(new_name)} not in df.columns:",
+            f"    df = df.rename(columns={{{_q(col)}: {_q(new_name)}}})",
+        ]
 
     if op == "cast_type":
         c = _q(col)
         target = str(params.get("target_type", "str")).lower()
         if target == "int":
-            return [f'df[{c}] = pd.to_numeric(df[{c}], errors="coerce").round().astype("Int64")']
+            return [
+                f'_num = pd.to_numeric(df[{c}], errors="coerce")',
+                f'df[{c}] = _num.round().astype("Int64") if _num.isna().any() else _num.round().astype("int64")',
+            ]
         if target == "float":
             return [f'df[{c}] = pd.to_numeric(df[{c}], errors="coerce").astype("float64")']
         if target == "datetime":
-            return [f'df[{c}] = pd.to_datetime(df[{c}], dayfirst=True, errors="coerce")']
+            return [f'df[{c}] = pd.to_datetime(standardize_date_series(df[{c}], keep_invalid=False), format="%Y-%m-%d", errors="coerce")']
         if target == "bool":
-            return [f'df[{c}] = df[{c}].astype("boolean")']
-        return [f'df[{c}] = df[{c}].astype("string")']
+            return [f'df[{c}] = pd.Series([_to_bool_value(v) for v in df[{c}].tolist()], index=df.index, dtype="boolean")']
+        return [f"df[{c}] = df[{c}].map(lambda v: None if pd.isna(v) else str(v))"]
 
     if op == "drop_column":
-        return [f"df = df.drop(columns=[{_q(col)}])"]
+        return [
+            f"if {_q(col)} in df.columns and len(df.columns) > 1:",
+            f"    df = df.drop(columns=[{_q(col)}])",
+        ]
 
     if op == "split_column":
         c = _q(col)
-        delim = _q(str(params.get("delimiter", ",")))
+        delim_raw = str(params.get("delimiter", ","))
+        if delim_raw == "":
+            return []
+        delim = _q(delim_raw)
         max_splits = max(1, min(5, int(params.get("max_splits", 1))))
         prefix = str(params.get("prefix") or "").strip() or col
         num_parts = max_splits + 1
         return [
             f"_split_parts = [([None] * {num_parts}) if pd.isna(v) else ([p.strip() for p in str(v).split({delim}, {max_splits})] + [None] * {num_parts})[:{num_parts}] for v in df[{c}].tolist()]",
             f"for _i in range({num_parts}):",
-            f'    df[f"{prefix}_{{_i + 1}}"] = [_r[_i] for _r in _split_parts]',
+            f'    df[{_q(prefix)} + f"_{{_i + 1}}"] = [_r[_i] for _r in _split_parts]',
         ]
 
     if op == "merge_columns":
         c1 = _q(col)
         sec = str(params.get("second_column") or "").strip()
+        if not sec:
+            return []
         c2 = _q(sec)
         sep = _q(str(params.get("separator", " ")))
         tgt_m = _q(str(params.get("output_column") or "").strip() or f"{col}_{sec}")
@@ -318,11 +399,12 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
     if op == "nlp_cleansing":
         lines = [
             f's_nlp = df[{src}].astype("string")',
-            's_nlp = s_nlp.str.replace("\\ufffd", " ", regex=False)',
-            's_nlp = s_nlp.str.replace(r"(?i)(?:ï¿½|ï\\s*½)+", " ", regex=True)',
+            's_nlp = s_nlp.str.replace(r"(?i)(?:\\ufffd|ï¿½|ï\\s*½)+", " ", regex=True)',
         ]
         if params.get("remove_urls_html", True):
-            lines.append('s_nlp = s_nlp.str.replace(r"<[^>]+>|&[a-zA-Z0-9#]+;|https?://\\S+|www\\.\\S+", " ", regex=True)')
+            lines.append('s_nlp = s_nlp.str.replace(r"<[^>]+>", " ", regex=True)')
+            lines.append('s_nlp = s_nlp.str.replace(r"&[a-zA-Z0-9#]+;", " ", regex=True)')
+            lines.append('s_nlp = s_nlp.str.replace(r"(?i)https?://\\S+|www\\.\\S+", " ", regex=True)')
         if params.get("remove_punctuation", True):
             lines.append('s_nlp = s_nlp.str.replace(r"[^a-zA-Z0-9\\s]", " ", regex=True)')
         if params.get("remove_numbers", False):
@@ -336,7 +418,7 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
         lm = str(params.get("language", "en")).lower()
         sw_var = "STOPWORDS_ID | STOPWORDS_EN" if lm == "both" else ("STOPWORDS_ID" if lm == "id" else "STOPWORDS_EN")
         return [
-            f'_sw = {sw_var}',
+            f"_sw = {sw_var}",
             f'df[{tgt}] = df[{src}].map(lambda v: " ".join(w for w in v.split() if w.strip(".,!?;:()[]{{}}\\\"\'`~-").lower() not in _sw) if isinstance(v, str) else v)',
         ]
 
@@ -359,9 +441,27 @@ def generate_pandas_script(meta: dict[str, Any], steps: list[dict[str, Any]], la
 
     active_steps = [s for s in steps if s.get("enabled", True)]
     uses_parse = any(s.get("op") == "parse_currency" for s in active_steps)
+    uses_date = any(
+        s.get("op") == "standardize_date"
+        or (s.get("op") == "cast_type" and str((s.get("params") or {}).get("target_type", "")).lower() == "datetime")
+        for s in active_steps
+    )
+    uses_bool = any(
+        s.get("op") == "cast_type" and str((s.get("params") or {}).get("target_type", "")).lower() == "bool"
+        for s in active_steps
+    )
+    uses_snake = any(s.get("op") == "snake_case_headers" for s in active_steps)
     uses_re = (
         uses_parse
+        or uses_date
+        or uses_snake
         or any(s.get("op") == "nlp_tokenize" for s in active_steps)
+        or any(
+            s.get("op") == "replace_text"
+            and bool((s.get("params") or {}).get("regex", False))
+            and str((s.get("params") or {}).get("find", "")) != ""
+            for s in active_steps
+        )
         or any(
             s.get("op") == "trim_whitespace" and bool((s.get("params") or {}).get("collapse_internal", True))
             for s in active_steps
@@ -376,6 +476,8 @@ def generate_pandas_script(meta: dict[str, Any], steps: list[dict[str, Any]], la
     needs_sw_en = "en" in sw_langs or "both" in sw_langs
 
     lines: list[str] = ["# pandas>=3.0"]
+    if uses_date:
+        lines.append("from datetime import date, datetime")
     if uses_parse:
         lines.append("import math")
     if uses_re:
@@ -389,6 +491,9 @@ def generate_pandas_script(meta: dict[str, Any], steps: list[dict[str, Any]], la
                 "def parse_numeric_value(val):",
                 "    if val is None or pd.isna(val):",
                 "        return None",
+                "    if isinstance(val, (int, float)) and not isinstance(val, bool):",
+                "        fval = float(val)",
+                "        return fval if math.isfinite(fval) else None",
                 "    raw = str(val).strip()",
                 "    if not raw:",
                 "        return None",
@@ -408,6 +513,124 @@ def generate_pandas_script(meta: dict[str, Any], steps: list[dict[str, Any]], la
             ]
         )
 
+    if uses_date:
+        lines.extend(
+            [
+                '_YMD_DATE_RE = re.compile(r"^(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?)?$")',
+                '_SL_DATE_RE = re.compile(r"^(\\d{1,2})[-/](\\d{1,2})[-/](\\d{4})(?:[T\\s]\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?)?$")',
+                '_D_MON_Y_RE = re.compile(r"^(\\d{1,2})[\\s-]+([A-Za-z]+)[\\s-]+(\\d{4})$")',
+                '_MON_D_Y_RE = re.compile(r"^([A-Za-z]+)\\s+(\\d{1,2}),?\\s+(\\d{4})$")',
+                '_MONTH_MAP = {"jan": 1, "january": 1, "januari": 1, "feb": 2, "february": 2, "februari": 2, "mar": 3, "march": 3, "maret": 3, "apr": 4, "april": 4, "may": 5, "mei": 5, "jun": 6, "june": 6, "juni": 6, "jul": 7, "july": 7, "juli": 7, "aug": 8, "august": 8, "agu": 8, "agustus": 8, "sep": 9, "sept": 9, "september": 9, "oct": 10, "october": 10, "okt": 10, "oktober": 10, "nov": 11, "november": 11, "dec": 12, "december": 12, "des": 12, "desember": 12}',
+                "",
+                "def _valid_ymd(y, mo, d):",
+                "    if y < 1000 or y > 9999:",
+                "        return None",
+                "    try:",
+                '        return datetime(y, mo, d).strftime("%Y-%m-%d")',
+                "    except ValueError:",
+                "        return None",
+                "",
+                "def standardize_date_series(series, keep_invalid=True):",
+                "    values = series.tolist()",
+                "    dmy_hits = 0",
+                "    mdy_hits = 0",
+                "    for val in values:",
+                "        if val is None or pd.isna(val) or isinstance(val, (bool, int, float, pd.Timestamp, datetime, date)):",
+                "            continue",
+                "        m = _SL_DATE_RE.match(str(val).strip())",
+                "        if not m:",
+                "            continue",
+                "        a, b = int(m.group(1)), int(m.group(2))",
+                "        if a > 12 and 1 <= b <= 12:",
+                "            dmy_hits += 1",
+                "        elif 1 <= a <= 12 and b > 12:",
+                "            mdy_hits += 1",
+                "    prefer_mdy = mdy_hits > dmy_hits",
+                "    out_vals = []",
+                "    for val in values:",
+                "        if val is None or pd.isna(val):",
+                "            out_vals.append(None)",
+                "            continue",
+                "        if isinstance(val, (pd.Timestamp, datetime, date)):",
+                '            out_vals.append(val.strftime("%Y-%m-%d"))',
+                "            continue",
+                "        if isinstance(val, (bool, int, float)):",
+                "            out_vals.append(val if keep_invalid else None)",
+                "            continue",
+                "        raw = str(val).strip()",
+                "        if not raw:",
+                "            out_vals.append(None)",
+                "            continue",
+                "        iso = None",
+                "        m = _YMD_DATE_RE.match(raw)",
+                "        if m:",
+                "            iso = _valid_ymd(int(m.group(1)), int(m.group(2)), int(m.group(3)))",
+                "        else:",
+                "            m = _SL_DATE_RE.match(raw)",
+                "            if m:",
+                "                a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))",
+                "                mo, d = (a, b) if prefer_mdy else (b, a)",
+                "                iso = _valid_ymd(y, mo, d)",
+                "            else:",
+                "                m = _D_MON_Y_RE.match(raw)",
+                "                if m and m.group(2).lower() in _MONTH_MAP:",
+                "                    iso = _valid_ymd(int(m.group(3)), _MONTH_MAP[m.group(2).lower()], int(m.group(1)))",
+                "                else:",
+                "                    m = _MON_D_Y_RE.match(raw)",
+                "                    if m and m.group(1).lower() in _MONTH_MAP:",
+                "                        iso = _valid_ymd(int(m.group(3)), _MONTH_MAP[m.group(1).lower()], int(m.group(2)))",
+                "        out_vals.append(iso if iso is not None else (val if keep_invalid else None))",
+                "    return pd.Series(out_vals, index=series.index)",
+                "",
+            ]
+        )
+
+    if uses_bool:
+        lines.extend(
+            [
+                '_BOOL_TRUTHY = {"true", "1", "yes", "y", "ya", "t"}',
+                '_BOOL_FALSY = {"false", "0", "no", "n", "tidak", "f"}',
+                "",
+                "def _to_bool_value(val):",
+                "    if val is None or pd.isna(val):",
+                "        return pd.NA",
+                "    if isinstance(val, bool):",
+                "        return val",
+                "    if isinstance(val, (int, float)):",
+                "        return True if val == 1 else (False if val == 0 else pd.NA)",
+                "    s_val = str(val).strip().lower()",
+                "    if s_val in _BOOL_TRUTHY:",
+                "        return True",
+                "    if s_val in _BOOL_FALSY:",
+                "        return False",
+                "    return pd.NA",
+                "",
+            ]
+        )
+
+    if uses_snake:
+        lines.extend(
+            [
+                "def _snake_case_columns(cols):",
+                "    used = set()",
+                "    out = []",
+                "    for c in cols:",
+                "        s = str(c).strip()",
+                '        s = re.sub(r"([a-z0-9])([A-Z])", r"\\1_\\2", s)',
+                '        s = re.sub(r"[^a-zA-Z0-9]+", "_", s)',
+                '        base = re.sub(r"_+", "_", s).strip("_").lower() or "column"',
+                "        cand = base",
+                "        n = 2",
+                "        while cand in used:",
+                '            cand = f"{base}_{n}"',
+                "            n += 1",
+                "        used.add(cand)",
+                "        out.append(cand)",
+                "    return out",
+                "",
+            ]
+        )
+
     if needs_sw_id:
         lines.extend(_format_set_literal("STOPWORDS_ID", STOPWORDS_ID))
         lines.append("")
@@ -415,13 +638,17 @@ def generate_pandas_script(meta: dict[str, Any], steps: list[dict[str, Any]], la
         lines.extend(_format_set_literal("STOPWORDS_EN", STOPWORDS_EN))
         lines.append("")
 
-    if file_type in ("xlsx", "xls"):
+    if file_type == "xlsx":
         sheet_arg = f", sheet_name={_q(str(sheet_name))}" if sheet_name else ""
         hdr_arg = "" if has_header else ", header=None"
         lines.append(f"df = pd.read_excel({_q(filename)}{sheet_arg}{hdr_arg})")
     else:
         sep_arg = f", sep={_q(delimiter)}" if delimiter != "," else ""
-        enc_arg = f", encoding={_q(encoding)}" if encoding not in ("utf-8", "utf-8-sig") else ', encoding="utf-8", encoding_errors="replace"'
+        enc_arg = (
+            f", encoding={_q(encoding)}"
+            if encoding not in ("utf-8", "utf-8-sig")
+            else ', encoding="utf-8", encoding_errors="replace"'
+        )
         hdr_arg = "" if has_header else ", header=None"
         lines.append(f"df = pd.read_csv({_q(filename)}{sep_arg}{enc_arg}{hdr_arg}, low_memory=False)")
 

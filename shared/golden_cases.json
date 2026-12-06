@@ -1,0 +1,577 @@
+{
+  "valid_cases": [
+    {
+      "id": "filter_rows_numeric_and_text",
+      "description": "filter_rows covers gt, lte, eq, contains, is_null, not_null with keep and drop modes",
+      "input": {
+        "columns": ["item", "price", "city", "tag"],
+        "rows": [
+          ["Serum A", 150, "Jakarta", "best"],
+          ["Cream B", 0, "Bandung", null],
+          ["Oil C", 450, "jakarta", "hot oil"],
+          ["Mask D", -10, "Surabaya", "sale"],
+          ["Toner E", 220, null, "best"]
+        ]
+      },
+      "steps": [
+        { "op": "filter_rows", "params": { "column": "price", "operator": "lte", "value": "0", "mode": "drop" }, "enabled": true },
+        { "op": "filter_rows", "params": { "column": "city", "operator": "not_null", "mode": "keep" }, "enabled": true },
+        { "op": "filter_rows", "params": { "column": "city", "operator": "eq", "value": "JAKARTA", "mode": "keep" }, "enabled": true },
+        { "op": "filter_rows", "params": { "column": "tag", "operator": "contains", "value": "oil", "mode": "drop" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["item", "price", "city", "tag"],
+        "rows": [
+          ["Serum A", 150, "Jakarta", "best"]
+        ]
+      },
+      "expected_numeric_columns": ["price"]
+    },
+    {
+      "id": "drop_missing_rows_col_and_all",
+      "description": "drop_missing_rows on a specific column and on __all__",
+      "input": {
+        "columns": ["a", "b", "c"],
+        "rows": [
+          ["x", 1, "ok"],
+          [null, 2, "ok"],
+          ["y", null, "ok"],
+          ["z", 4, null]
+        ]
+      },
+      "steps": [
+        { "op": "drop_missing_rows", "params": { "column": "a" }, "enabled": true },
+        { "op": "drop_missing_rows", "params": { "column": "__all__" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["a", "b", "c"],
+        "rows": [
+          ["x", 1, "ok"]
+        ]
+      }
+    },
+    {
+      "id": "impute_missing_median_mean_ffill_bfill",
+      "description": "impute_missing with median, mean, ffill, and bfill",
+      "input": {
+        "columns": ["m_med", "m_mean", "seq_f", "seq_b"],
+        "rows": [
+          [10, 10, "A", null],
+          [null, null, null, "X"],
+          [20, 20, null, null],
+          [90, 30, "B", "Y"]
+        ]
+      },
+      "steps": [
+        { "op": "impute_missing", "params": { "column": "m_med", "method": "median" }, "enabled": true },
+        { "op": "impute_missing", "params": { "column": "m_mean", "method": "mean" }, "enabled": true },
+        { "op": "impute_missing", "params": { "column": "seq_f", "method": "ffill" }, "enabled": true },
+        { "op": "impute_missing", "params": { "column": "seq_b", "method": "bfill" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["m_med", "m_mean", "seq_f", "seq_b"],
+        "rows": [
+          [10, 10, "A", "X"],
+          [20, 20, "A", "X"],
+          [20, 20, "A", "Y"],
+          [90, 30, "B", "Y"]
+        ]
+      },
+      "expected_numeric_columns": ["m_med", "m_mean"]
+    },
+    {
+      "id": "impute_missing_constant_numeric_and_text",
+      "description": "impute_missing constant preserves numeric dtype on numeric columns and fills strings on text columns",
+      "input": {
+        "columns": ["qty", "rate", "note"],
+        "rows": [
+          [10, 1.5, "ok"],
+          [null, null, null],
+          [30, 3.5, "done"]
+        ]
+      },
+      "steps": [
+        { "op": "impute_missing", "params": { "column": "qty", "method": "constant", "value": "0" }, "enabled": true },
+        { "op": "impute_missing", "params": { "column": "rate", "method": "constant", "value": "2.5" }, "enabled": true },
+        { "op": "impute_missing", "params": { "column": "note", "method": "constant", "value": "missing" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["qty", "rate", "note"],
+        "rows": [
+          [10, 1.5, "ok"],
+          [0, 2.5, "missing"],
+          [30, 3.5, "done"]
+        ]
+      },
+      "expected_numeric_columns": ["qty", "rate"]
+    },
+    {
+      "id": "impute_missing_mode_normal_and_all_null",
+      "description": "impute_missing mode fills populated column and safely skips all-null column without IndexError",
+      "input": {
+        "columns": ["cat", "tie_cat", "empty_col"],
+        "rows": [
+          ["Jakarta", "beta", null],
+          ["Bandung", "alpha", null],
+          ["Jakarta", null, null],
+          [null, "beta", null],
+          [null, "alpha", null]
+        ]
+      },
+      "steps": [
+        { "op": "impute_missing", "params": { "column": "cat", "method": "mode" }, "enabled": true },
+        { "op": "impute_missing", "params": { "column": "tie_cat", "method": "mode" }, "enabled": true },
+        { "op": "impute_missing", "params": { "column": "empty_col", "method": "mode" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["cat", "tie_cat", "empty_col"],
+        "rows": [
+          ["Jakarta", "beta", null],
+          ["Bandung", "alpha", null],
+          ["Jakarta", "alpha", null],
+          ["Jakarta", "beta", null],
+          ["Jakarta", "alpha", null]
+        ]
+      }
+    },
+    {
+      "id": "drop_duplicates_all_and_subset",
+      "description": "drop_duplicates with full row keep=first and column subset keep=last",
+      "input": {
+        "columns": ["id", "val"],
+        "rows": [
+          ["A", 1],
+          ["A", 1],
+          ["A", 2],
+          ["B", 3]
+        ]
+      },
+      "steps": [
+        { "op": "drop_duplicates", "params": { "subset": null, "keep": "first" }, "enabled": true },
+        { "op": "drop_duplicates", "params": { "subset": ["id"], "keep": "last" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["id", "val"],
+        "rows": [
+          ["A", 2],
+          ["B", 3]
+        ]
+      }
+    },
+    {
+      "id": "handle_outliers_iqr_winsorize_and_remove",
+      "description": "handle_outliers IQR winsorize caps extreme spike and remove filters it out",
+      "input": {
+        "columns": ["id", "win_col", "rem_col"],
+        "rows": [
+          [1, 10, 10],
+          [2, 12, 12],
+          [3, 14, 14],
+          [4, 16, 16],
+          [5, 18, 18],
+          [6, 500, 12],
+          [7, 14, 900]
+        ]
+      },
+      "steps": [
+        { "op": "handle_outliers", "params": { "column": "win_col", "method": "iqr", "action": "winsorize" }, "enabled": true },
+        { "op": "handle_outliers", "params": { "column": "rem_col", "method": "iqr", "action": "remove" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["id", "win_col", "rem_col"],
+        "rows": [
+          [1, 10, 10],
+          [2, 12, 12],
+          [3, 14, 14],
+          [4, 16, 16],
+          [5, 18, 18],
+          [6, 23, 12]
+        ]
+      },
+      "expected_numeric_columns": ["win_col", "rem_col"]
+    },
+    {
+      "id": "handle_outliers_edge_iqr_zero_std_zero_small_n",
+      "description": "handle_outliers skips when IQR=0, std=0, or valid rows < 4 instead of clipping everything to one value",
+      "input": {
+        "columns": ["iqr_zero", "std_zero", "small_n"],
+        "rows": [
+          [10, 5, 1],
+          [10, 5, 2],
+          [10, 5, 999],
+          [10, 5, null],
+          [999, 5, null]
+        ]
+      },
+      "steps": [
+        { "op": "handle_outliers", "params": { "column": "iqr_zero", "method": "iqr", "action": "winsorize" }, "enabled": true },
+        { "op": "handle_outliers", "params": { "column": "std_zero", "method": "zscore", "action": "winsorize" }, "enabled": true },
+        { "op": "handle_outliers", "params": { "column": "small_n", "method": "iqr", "action": "remove" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["iqr_zero", "std_zero", "small_n"],
+        "rows": [
+          [10, 5, 1],
+          [10, 5, 2],
+          [10, 5, 999],
+          [10, 5, null],
+          [999, 5, null]
+        ]
+      },
+      "expected_numeric_columns": ["iqr_zero", "std_zero", "small_n"]
+    },
+    {
+      "id": "handle_outliers_zscore_remove",
+      "description": "handle_outliers zscore removes extreme spike beyond 3 std devs",
+      "input": {
+        "columns": ["v"],
+        "rows": [
+          [10], [10], [11], [10], [9], [10], [11], [10], [10], [9], [10], [500]
+        ]
+      },
+      "steps": [
+        { "op": "handle_outliers", "params": { "column": "v", "method": "zscore", "action": "remove" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["v"],
+        "rows": [
+          [10], [10], [11], [10], [9], [10], [11], [10], [10], [9], [10]
+        ]
+      },
+      "expected_numeric_columns": ["v"]
+    },
+    {
+      "id": "excel_essentials_trim_len_split_merge",
+      "description": "Excel TRIM (collapse on/off), LEN, Split Column, and Merge Columns",
+      "input": {
+        "columns": ["order_code", "full_name", "city", "keep_inner"],
+        "rows": [
+          ["ORD-1001-ID", "  Budi   Santoso ", "Jakarta", "  a   b  "],
+          ["ORD-1002", "Siti    Aminah", "Bandung", "  c  d "],
+          [null, "Dewi", null, null]
+        ]
+      },
+      "steps": [
+        { "op": "trim_whitespace", "params": { "column": "full_name", "collapse_internal": true }, "enabled": true },
+        { "op": "trim_whitespace", "params": { "column": "keep_inner", "collapse_internal": false }, "enabled": true },
+        { "op": "string_length", "params": { "column": "full_name", "output_column": "name_len" }, "enabled": true },
+        { "op": "split_column", "params": { "column": "order_code", "delimiter": "-", "max_splits": 1, "prefix": "ord" }, "enabled": true },
+        { "op": "merge_columns", "params": { "column": "full_name", "second_column": "city", "separator": " - ", "output_column": "customer_loc" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["order_code", "full_name", "city", "keep_inner", "name_len", "ord_1", "ord_2", "customer_loc"],
+        "rows": [
+          ["ORD-1001-ID", "Budi Santoso", "Jakarta", "a   b", 12, "ORD", "1001-ID", "Budi Santoso - Jakarta"],
+          ["ORD-1002", "Siti Aminah", "Bandung", "c  d", 11, "ORD", "1002", "Siti Aminah - Bandung"],
+          [null, "Dewi", null, null, 4, null, null, "Dewi"]
+        ]
+      },
+      "expected_numeric_columns": ["name_len"]
+    },
+    {
+      "id": "change_case_variants",
+      "description": "change_case title, lower, upper on strings while leaving numeric columns untouched",
+      "input": {
+        "columns": ["c_title", "c_lower", "c_upper", "num"],
+        "rows": [
+          ["budi santoso", "JAKARTA", "bandung", 100],
+          ["SITI AMINAH", null, "Surabaya", 200]
+        ]
+      },
+      "steps": [
+        { "op": "change_case", "params": { "column": "c_title", "case_type": "title" }, "enabled": true },
+        { "op": "change_case", "params": { "column": "c_lower", "case_type": "lower" }, "enabled": true },
+        { "op": "change_case", "params": { "column": "c_upper", "case_type": "upper" }, "enabled": true },
+        { "op": "change_case", "params": { "column": "num", "case_type": "upper" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["c_title", "c_lower", "c_upper", "num"],
+        "rows": [
+          ["Budi Santoso", "jakarta", "BANDUNG", 100],
+          ["Siti Aminah", null, "SURABAYA", 200]
+        ]
+      },
+      "expected_numeric_columns": ["num"]
+    },
+    {
+      "id": "parse_currency_multi_format_and_float",
+      "description": "parse_currency parses IDR, USD, EU formats and keeps existing float values intact",
+      "input": {
+        "columns": ["idr_col", "usd_col", "float_col"],
+        "rows": [
+          ["Rp 150.000", "$1,250.50", 12.345],
+          ["IDR 2.500.000", "EUR 1.250,25", 100.0],
+          ["Rp 75.000", null, 0.5]
+        ]
+      },
+      "steps": [
+        { "op": "parse_currency", "params": { "column": "idr_col" }, "enabled": true },
+        { "op": "parse_currency", "params": { "column": "usd_col" }, "enabled": true },
+        { "op": "parse_currency", "params": { "column": "float_col" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["idr_col", "usd_col", "float_col"],
+        "rows": [
+          [150000, 1250.5, 12.345],
+          [2500000, 1250.25, 100],
+          [75000, null, 0.5]
+        ]
+      },
+      "expected_numeric_columns": ["idr_col", "usd_col", "float_col"]
+    },
+    {
+      "id": "standardize_date_iso_dmy_unparseable_wib",
+      "description": "standardize_date preserves ISO YYYY-MM-DD without day/month swap, parses DMY, preserves unparseable values and '1', and is WIB timezone-safe",
+      "input": {
+        "columns": ["order_date"],
+        "rows": [
+          ["2025-01-05"],
+          ["14/05/2025"],
+          ["01/05/2025"],
+          ["2025/03/09"],
+          ["12 May 2025"],
+          ["not-a-date"],
+          ["1"],
+          ["2025-02-30"],
+          [null]
+        ]
+      },
+      "steps": [
+        { "op": "standardize_date", "params": { "column": "order_date" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["order_date"],
+        "rows": [
+          ["2025-01-05"],
+          ["2025-05-14"],
+          ["2025-05-01"],
+          ["2025-03-09"],
+          ["2025-05-12"],
+          ["not-a-date"],
+          ["1"],
+          ["2025-02-30"],
+          [null]
+        ]
+      }
+    },
+    {
+      "id": "standardize_date_column_mdy_detection",
+      "description": "standardize_date detects MDY once per column so ambiguous 01/05/2025 becomes 2025-01-05 while ISO stays intact",
+      "input": {
+        "columns": ["us_date"],
+        "rows": [
+          ["05/25/2025"],
+          ["06/18/2025"],
+          ["01/05/2025"],
+          ["2025-02-03"],
+          ["bad_entry"]
+        ]
+      },
+      "steps": [
+        { "op": "standardize_date", "params": { "column": "us_date" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["us_date"],
+        "rows": [
+          ["2025-05-25"],
+          ["2025-06-18"],
+          ["2025-01-05"],
+          ["2025-02-03"],
+          ["bad_entry"]
+        ]
+      }
+    },
+    {
+      "id": "replace_text_string_regex_and_numeric_safety",
+      "description": "replace_text handles literal and regex replacement on strings while leaving numeric columns numeric",
+      "input": {
+        "columns": ["label", "code", "amount"],
+        "rows": [
+          ["Item-01", "SKU_123_X", 100],
+          ["Item-02", "SKU_456_Y", 200],
+          [null, "SKU_789_Z", 300]
+        ]
+      },
+      "steps": [
+        { "op": "replace_text", "params": { "column": "label", "find": "Item-", "replace": "Prod_", "regex": false }, "enabled": true },
+        { "op": "replace_text", "params": { "column": "code", "find": "\\d+", "replace": "NUM", "regex": true }, "enabled": true },
+        { "op": "replace_text", "params": { "column": "amount", "find": "0", "replace": "9", "regex": false }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["label", "code", "amount"],
+        "rows": [
+          ["Prod_01", "SKU_NUM_X", 100],
+          ["Prod_02", "SKU_NUM_Y", 200],
+          [null, "SKU_NUM_Z", 300]
+        ]
+      },
+      "expected_numeric_columns": ["amount"]
+    },
+    {
+      "id": "snake_case_headers_collision_dedup",
+      "description": "snake_case_headers deduplicates colliding header names identically in engine and codegen",
+      "input": {
+        "columns": ["First Name", "first-name", "FirstName", "Order ID"],
+        "rows": [
+          ["A", "B", "C", 1]
+        ]
+      },
+      "steps": [
+        { "op": "snake_case_headers", "params": {}, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["first_name", "first_name_2", "first_name_3", "order_id"],
+        "rows": [
+          ["A", "B", "C", 1]
+        ]
+      }
+    },
+    {
+      "id": "rename_and_drop_column",
+      "description": "rename_column renames safely, skips colliding target name, and drop_column removes non-final column",
+      "input": {
+        "columns": ["old_a", "keep_b", "temp_c"],
+        "rows": [
+          [1, "x", "dropme"],
+          [2, "y", "dropme"]
+        ]
+      },
+      "steps": [
+        { "op": "rename_column", "params": { "column": "old_a", "new_name": "keep_b" }, "enabled": true },
+        { "op": "rename_column", "params": { "column": "old_a", "new_name": "new_a" }, "enabled": true },
+        { "op": "drop_column", "params": { "column": "temp_c" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["new_a", "keep_b"],
+        "rows": [
+          [1, "x"],
+          [2, "y"]
+        ]
+      }
+    },
+    {
+      "id": "cast_type_all_including_bool_ya_tidak",
+      "description": "cast_type maps bool truthy/falsy (ya/tidak/yes/no/1/0/true/false/t/f) without TypeError and casts int/float/str/datetime",
+      "input": {
+        "columns": ["flag", "num_str", "flt_str", "id_num", "dt_str"],
+        "rows": [
+          ["ya", "10.2", "1.5", 101, "2025-01-05"],
+          ["tidak", "20.8", "2.25", 102, "14/05/2025"],
+          ["YES", "bad", "bad", 103, "invalid"],
+          ["no", null, null, 104, null],
+          ["1", "4", "4", 105, "2025-06-07"],
+          ["0", "5", "5", 106, "07/06/2025"],
+          ["t", "6", "6", 107, "2025-07-08"],
+          ["f", "7", "7", 108, "08/07/2025"],
+          ["unknown", "8", "8", 109, "2025-08-09"]
+        ]
+      },
+      "steps": [
+        { "op": "cast_type", "params": { "column": "flag", "target_type": "bool" }, "enabled": true },
+        { "op": "cast_type", "params": { "column": "num_str", "target_type": "int" }, "enabled": true },
+        { "op": "cast_type", "params": { "column": "flt_str", "target_type": "float" }, "enabled": true },
+        { "op": "cast_type", "params": { "column": "id_num", "target_type": "str" }, "enabled": true },
+        { "op": "cast_type", "params": { "column": "dt_str", "target_type": "datetime" }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["flag", "num_str", "flt_str", "id_num", "dt_str"],
+        "rows": [
+          [true, 10, 1.5, "101", "2025-01-05"],
+          [false, 21, 2.25, "102", "2025-05-14"],
+          [true, null, null, "103", null],
+          [false, null, null, "104", null],
+          [true, 4, 4, "105", "2025-06-07"],
+          [false, 5, 5, "106", "2025-06-07"],
+          [true, 6, 6, "107", "2025-07-08"],
+          [false, 7, 7, "108", "2025-07-08"],
+          [null, 8, 8, "109", "2025-08-09"]
+        ]
+      },
+      "expected_numeric_columns": ["num_str", "flt_str"]
+    },
+    {
+      "id": "nlp_four_stages_with_output_column",
+      "description": "All 4 NLP stages (case folding, cleansing with uppercase URL + HTML + entities + numbers, stopwords ID+EN, tokenize) with output_column",
+      "input": {
+        "columns": ["review_text"],
+        "rows": [
+          ["  <b>GREAT Serum!</b> Check HTTPS://SHOP.ID/p1 &amp; best results in 2025!!! "],
+          ["Produk ini SANGAT bagus dan cocok untuk kulit kering, 100% original."],
+          [null]
+        ]
+      },
+      "steps": [
+        { "op": "nlp_case_folding", "params": { "column": "review_text", "output_column": "review_clean" }, "enabled": true },
+        {
+          "op": "nlp_cleansing",
+          "params": {
+            "column": "review_clean",
+            "output_column": "review_clean",
+            "remove_urls_html": true,
+            "remove_punctuation": true,
+            "remove_numbers": true,
+            "normalize_whitespace": true
+          },
+          "enabled": true
+        },
+        { "op": "nlp_stopwords", "params": { "column": "review_clean", "output_column": "review_clean", "language": "both" }, "enabled": true },
+        { "op": "nlp_tokenize", "params": { "column": "review_clean", "output_column": "review_clean", "min_token_len": 3 }, "enabled": true }
+      ],
+      "expected": {
+        "columns": ["review_text", "review_clean"],
+        "rows": [
+          ["  <b>GREAT Serum!</b> Check HTTPS://SHOP.ID/p1 &amp; best results in 2025!!! ", "great serum check best results"],
+          ["Produk ini SANGAT bagus dan cocok untuk kulit kering, 100% original.", "produk bagus cocok kulit kering original"],
+          [null, null]
+        ]
+      }
+    }
+  ],
+  "invalid_cases": [
+    {
+      "id": "invalid_regex_unclosed_bracket",
+      "description": "Unclosed bracket regex in replace_text must raise error cleanly",
+      "input": { "columns": ["text"], "rows": [["hello"]] },
+      "steps": [
+        { "op": "replace_text", "params": { "column": "text", "find": "[unclosed", "replace": "x", "regex": true }, "enabled": true }
+      ],
+      "error_contains": "regular expression"
+    },
+    {
+      "id": "invalid_regex_nested_quantifiers",
+      "description": "Catastrophic backtracking nested quantifier regex must be blocked",
+      "input": { "columns": ["text"], "rows": [["aaaaaaaaaaaaaaaaaaaa!"]] },
+      "steps": [
+        { "op": "replace_text", "params": { "column": "text", "find": "(a+)+", "replace": "x", "regex": true }, "enabled": true }
+      ],
+      "error_contains": "Unsafe regular expression"
+    },
+    {
+      "id": "invalid_regex_too_long",
+      "description": "Overlong regex pattern (>200 chars) must be rejected",
+      "input": { "columns": ["text"], "rows": [["hello"]] },
+      "steps": [
+        { "op": "replace_text", "params": { "column": "text", "find": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "replace": "x", "regex": true }, "enabled": true }
+      ],
+      "error_contains": "maximum"
+    },
+    {
+      "id": "invalid_unknown_op",
+      "description": "Unknown operation name must be rejected",
+      "input": { "columns": ["text"], "rows": [["hello"]] },
+      "steps": [
+        { "op": "drop_database", "params": {}, "enabled": true }
+      ],
+      "error_contains": "Unsupported"
+    },
+    {
+      "id": "invalid_filter_non_numeric_gt",
+      "description": "Numeric comparison filter with non-numeric threshold must be rejected",
+      "input": { "columns": ["price"], "rows": [[10], [20]] },
+      "steps": [
+        { "op": "filter_rows", "params": { "column": "price", "operator": "gt", "value": "not_a_number", "mode": "keep" }, "enabled": true }
+      ],
+      "error_contains": "number"
+    }
+  ]
+}

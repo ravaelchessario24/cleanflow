@@ -101,3 +101,132 @@ def test_demo_load_search_sort_page_size_filter_and_ttl_cleanup(
     removed = temp_store.cleanup_expired_sessions(force=True)
     assert removed == 1
     assert client.get("/api/sessions", headers=hdr).json() == []
+
+
+def test_invalid_regex_returns_400_and_never_corrupts_session(
+    isolated_env: tuple[TestClient, SessionStore],
+) -> None:
+    client, _ = isolated_env
+    hdr = {"X-Client-ID": "regex_tester"}
+
+    csv_bytes = b"name,city\nBudi,Jakarta\nSiti,Bandung\n"
+    up = client.post(
+        "/api/sessions/upload",
+        headers=hdr,
+        files={"file": ("people.csv", csv_bytes, "text/csv")},
+        data={"delimiter": "auto", "has_header": "true", "lang": "en", "page_size": "15"},
+    )
+    assert up.status_code == 200
+    sid = up.json()["meta"]["session_id"]
+
+    # Save a valid step first
+    valid_put = client.put(
+        f"/api/sessions/{sid}/pipeline",
+        headers=hdr,
+        json={"steps": [{"op": "change_case", "params": {"column": "city", "case_type": "upper"}, "enabled": True}]},
+    )
+    assert valid_put.status_code == 200
+    assert len(valid_put.json()["steps"]) == 1
+
+    # Attempt broken regex -> must return 400 Bad Request, NOT 500
+    bad_put = client.put(
+        f"/api/sessions/{sid}/pipeline",
+        headers=hdr,
+        json={
+            "steps": [
+                {"op": "change_case", "params": {"column": "city", "case_type": "upper"}, "enabled": True},
+                {"op": "replace_text", "params": {"column": "city", "find": "[unclosed", "replace": "X", "regex": True}, "enabled": True},
+            ]
+        },
+    )
+    assert bad_put.status_code == 400
+    assert "regular expression" in bad_put.json()["detail"].lower()
+
+    # Attempt ReDoS nested quantifier regex -> must also return 400
+    redos_put = client.put(
+        f"/api/sessions/{sid}/pipeline",
+        headers=hdr,
+        json={
+            "steps": [
+                {"op": "replace_text", "params": {"column": "city", "find": "(a+)+", "replace": "X", "regex": True}, "enabled": True},
+            ]
+        },
+    )
+    assert redos_put.status_code == 400
+    assert "unsafe" in redos_put.json()["detail"].lower()
+
+    # Session on disk MUST remain completely intact and readable (HTTP 200 with the 1 previous valid step)
+    ws = client.get(f"/api/sessions/{sid}/workspace", headers=hdr)
+    assert ws.status_code == 200
+    assert len(ws.json()["steps"]) == 1
+    assert ws.json()["steps"][0]["op"] == "change_case"
+
+
+def test_xls_rejected_early_in_upload_and_inspect_sheets(
+    isolated_env: tuple[TestClient, SessionStore],
+) -> None:
+    client, _ = isolated_env
+    hdr = {"X-Client-ID": "xls_tester"}
+    fake_xls = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1legacy-xls-bytes"
+
+    r_inspect = client.post(
+        "/api/inspect-sheets",
+        headers=hdr,
+        files={"file": ("old_report.xls", fake_xls, "application/vnd.ms-excel")},
+    )
+    assert r_inspect.status_code == 400
+    assert ".xls" in r_inspect.json()["detail"].lower()
+
+    r_upload = client.post(
+        "/api/sessions/upload",
+        headers=hdr,
+        files={"file": ("old_report.xls", fake_xls, "application/vnd.ms-excel")},
+        data={"delimiter": "auto", "has_header": "true", "lang": "en", "page_size": "15"},
+    )
+    assert r_upload.status_code == 400
+    assert ".xls" in r_upload.json()["detail"].lower()
+
+
+def test_pipeline_cache_reuses_result_across_pagination_search_sort_and_reports_diagnostics(
+    isolated_env: tuple[TestClient, SessionStore],
+) -> None:
+    client, temp_store = isolated_env
+    hdr = {"X-Client-ID": "cache_tester"}
+
+    r = client.post(
+        "/api/sessions/sample",
+        headers=hdr,
+        json={"sample_id": "ecommerce_sales", "lang": "en", "page_size": 15},
+    )
+    assert r.status_code == 200
+    sid = r.json()["meta"]["session_id"]
+
+    # Apply pipeline with a rename followed by a step targeting the old column name (triggers MISSING_COLUMN warning)
+    steps = [
+        {"op": "rename_column", "params": {"column": "city", "new_name": "kota"}, "enabled": True},
+        {"op": "change_case", "params": {"column": "city", "case_type": "upper"}, "enabled": True},
+    ]
+    put = client.put(f"/api/sessions/{sid}/pipeline?page_size=15", headers=hdr, json={"steps": steps})
+    assert put.status_code == 200
+    diags = put.json()["step_diagnostics"]
+    assert len(diags) == 2
+    assert diags[0]["status"] == "ok"
+    assert diags[1]["status"] == "warning"
+    assert diags[1]["warning_code"] == "MISSING_COLUMN"
+
+    misses_after_put = temp_store.pipeline_cache_misses
+    hits_after_put = temp_store.pipeline_cache_hits
+
+    # Pagination, page_size change, search, and sort must all hit cache without recomputing pipeline/profile
+    for query in [
+        "page=2&page_size=15&lang=en",
+        "page=1&page_size=25&lang=en",
+        "page=1&page_size=15&search=Jakarta&lang=en",
+        "page=1&page_size=15&sort_by=order_id&sort_dir=desc&lang=id",
+    ]:
+        res = client.get(f"/api/sessions/{sid}/workspace?{query}", headers=hdr)
+        assert res.status_code == 200
+
+    assert temp_store.pipeline_cache_misses == misses_after_put
+    assert temp_store.pipeline_cache_hits == hits_after_put + 4
+

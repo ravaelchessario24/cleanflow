@@ -1,24 +1,38 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from app.engine.profiler import is_text_series, parse_currency_series
+from app.engine.validation import validate_regex_pattern
 
 
-_DATE_FORMATS: tuple[str, ...] = (
-    "%Y-%m-%d",
-    "%d/%m/%Y",
-    "%d-%m-%Y",
-    "%Y/%m/%d",
-    "%m/%d/%Y",
-    "%Y-%m-%d %H:%M:%S",
-    "%d/%m/%Y %H:%M:%S",
+_YMD_DATE_RE = re.compile(
+    r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
 )
+_SL_DATE_RE = re.compile(
+    r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
+)
+_D_MON_Y_RE = re.compile(r"^(\d{1,2})[\s-]+([A-Za-z]+)[\s-]+(\d{4})$")
+_MON_D_Y_RE = re.compile(r"^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$")
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "january": 1, "januari": 1,
+    "feb": 2, "february": 2, "februari": 2,
+    "mar": 3, "march": 3, "maret": 3,
+    "apr": 4, "april": 4,
+    "may": 5, "mei": 5,
+    "jun": 6, "june": 6, "juni": 6,
+    "jul": 7, "july": 7, "juli": 7,
+    "aug": 8, "august": 8, "agu": 8, "agustus": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "okt": 10, "oktober": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12, "des": 12, "desember": 12,
+}
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _HTML_ENTITY_RE = re.compile(r"&[a-zA-Z0-9#]+;")
@@ -85,27 +99,92 @@ STOPWORDS_EN: frozenset[str] = frozenset(
     }
 )
 
+_BOOL_TRUTHY: frozenset[str] = frozenset({"true", "1", "yes", "y", "ya", "t"})
+_BOOL_FALSY: frozenset[str] = frozenset({"false", "0", "no", "n", "tidak", "f"})
 
-def _parse_single_date(val: Any) -> str | None:
-    if val is None or pd.isna(val):
+
+def _is_real_numeric_dtype(s: pd.Series) -> bool:
+    return bool(pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s))
+
+
+def _valid_ymd(y: int, mo: int, d: int) -> str | None:
+    if y < 1000 or y > 9999:
         return None
-    if isinstance(val, (pd.Timestamp, datetime)):
-        return val.strftime("%Y-%m-%d")
-    raw = str(val).strip()
-    if not raw:
-        return None
-    for fmt in _DATE_FORMATS:
-        try:
-            return datetime.strptime(raw, fmt).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
     try:
-        parsed = pd.to_datetime(raw, dayfirst=True, errors="coerce")
-        if pd.notna(parsed):
-            return parsed.strftime("%Y-%m-%d")
-    except Exception:
-        pass
-    return raw
+        return datetime(y, mo, d).strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def _detect_column_prefer_mdy(values: list[Any]) -> bool:
+    dmy_hits = 0
+    mdy_hits = 0
+    for val in values:
+        if val is None or pd.isna(val):
+            continue
+        if isinstance(val, (bool, int, float, np.integer, np.floating, pd.Timestamp, datetime, date)):
+            continue
+        raw = str(val).strip()
+        if not raw:
+            continue
+        m = _SL_DATE_RE.match(raw)
+        if not m:
+            continue
+        a = int(m.group(1))
+        b = int(m.group(2))
+        if a > 12 and 1 <= b <= 12:
+            dmy_hits += 1
+        elif 1 <= a <= 12 and b > 12:
+            mdy_hits += 1
+    return mdy_hits > dmy_hits
+
+
+def standardize_date_values(values: list[Any], keep_invalid: bool = True) -> list[Any]:
+    prefer_mdy = _detect_column_prefer_mdy(values)
+    result: list[Any] = []
+    for val in values:
+        if val is None or pd.isna(val):
+            result.append(None)
+            continue
+        if isinstance(val, (pd.Timestamp, datetime, date)):
+            result.append(val.strftime("%Y-%m-%d"))
+            continue
+        if isinstance(val, (bool, int, float, np.integer, np.floating)):
+            result.append(val if keep_invalid else None)
+            continue
+        raw = str(val).strip()
+        if not raw:
+            result.append(None)
+            continue
+
+        iso: str | None = None
+        m = _YMD_DATE_RE.match(raw)
+        if m:
+            iso = _valid_ymd(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        else:
+            m = _SL_DATE_RE.match(raw)
+            if m:
+                a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                mo, d = (a, b) if prefer_mdy else (b, a)
+                iso = _valid_ymd(y, mo, d)
+            else:
+                m = _D_MON_Y_RE.match(raw)
+                if m:
+                    mon = _MONTH_MAP.get(m.group(2).lower())
+                    if mon is not None:
+                        iso = _valid_ymd(int(m.group(3)), mon, int(m.group(1)))
+                else:
+                    m = _MON_D_Y_RE.match(raw)
+                    if m:
+                        mon = _MONTH_MAP.get(m.group(1).lower())
+                        if mon is not None:
+                            iso = _valid_ymd(int(m.group(3)), mon, int(m.group(2)))
+
+        if iso is not None:
+            result.append(iso)
+        else:
+            result.append(val if keep_invalid else None)
+    return result
 
 
 def _to_snake_case(name: str) -> str:
@@ -157,7 +236,7 @@ def apply_step(df: pd.DataFrame, op: str, params: dict[str, Any]) -> pd.DataFram
                 mask = (num_s <= threshold).fillna(False)
         elif operator in ("eq", "neq"):
             matched_numeric = False
-            if pd.api.types.is_numeric_dtype(s):
+            if _is_real_numeric_dtype(s):
                 try:
                     num_target = float(raw_val)
                     eq_mask = (pd.to_numeric(s, errors="coerce") == num_target).fillna(False)
@@ -198,15 +277,22 @@ def apply_step(df: pd.DataFrame, op: str, params: dict[str, Any]) -> pd.DataFram
             return out
         if method == "constant":
             fill_val = params.get("value", "")
-            if pd.api.types.is_numeric_dtype(s):
+            if _is_real_numeric_dtype(s):
                 try:
-                    fill_val = float(fill_val)
-                    if fill_val.is_integer() and pd.api.types.is_integer_dtype(s):
-                        fill_val = int(fill_val)
+                    fval = float(fill_val)
+                    if not np.isfinite(fval):
+                        raise ValueError("non-finite")
+                    if fval.is_integer() and pd.api.types.is_integer_dtype(s):
+                        out[col] = s.fillna(int(fval))
+                    elif not fval.is_integer() and pd.api.types.is_integer_dtype(s):
+                        out[col] = s.astype("float64").fillna(fval)
+                    else:
+                        out[col] = s.fillna(fval)
+                    return out
                 except (TypeError, ValueError):
                     out[col] = s.astype("string").fillna(str(fill_val))
                     return out
-            out[col] = s.fillna(fill_val)
+            out[col] = s.fillna(str(fill_val))
             return out
         if method == "mode":
             modes = s.dropna().mode()
@@ -219,7 +305,7 @@ def apply_step(df: pd.DataFrame, op: str, params: dict[str, Any]) -> pd.DataFram
         if len(valid_num) == 0:
             return out
         stat_val = float(valid_num.median() if method == "median" else valid_num.mean())
-        if pd.api.types.is_numeric_dtype(s):
+        if _is_real_numeric_dtype(s):
             filled = num_s.fillna(stat_val)
             if bool((filled % 1 == 0).all()):
                 out[col] = filled.astype("int64")
@@ -274,7 +360,7 @@ def apply_step(df: pd.DataFrame, op: str, params: dict[str, Any]) -> pd.DataFram
             out = out.loc[mask].reset_index(drop=True)
         else:
             clipped = num_s.clip(lower=low, upper=high)
-            if pd.api.types.is_integer_dtype(out[col]) and not clipped.isna().any():
+            if pd.api.types.is_integer_dtype(out[col]) and not pd.api.types.is_bool_dtype(out[col]) and not clipped.isna().any():
                 out[col] = clipped.round().astype("int64")
             else:
                 out[col] = clipped
@@ -334,35 +420,37 @@ def apply_step(df: pd.DataFrame, op: str, params: dict[str, Any]) -> pd.DataFram
     if op == "standardize_date":
         if col not in out.columns:
             return out
-        out[col] = out[col].map(_parse_single_date)
+        out[col] = pd.Series(
+            standardize_date_values(out[col].tolist(), keep_invalid=True),
+            index=out.index,
+        )
         return out
 
     if op == "replace_text":
-        if col not in out.columns:
-            return out
         find_str = str(params.get("find", ""))
         replace_str = str(params.get("replace", ""))
         use_regex = bool(params.get("regex", False))
-        if find_str == "":
+        pattern = validate_regex_pattern(find_str) if (use_regex and find_str != "") else None
+        if col not in out.columns or find_str == "":
             return out
-        if use_regex:
-            pattern = re.compile(find_str)
+        if pattern is not None:
             out[col] = out[col].map(lambda v: pattern.sub(replace_str, v) if isinstance(v, str) else v)
         else:
             out[col] = out[col].map(lambda v: v.replace(find_str, replace_str) if isinstance(v, str) else v)
         return out
 
     if op == "snake_case_headers":
-        seen: dict[str, int] = {}
+        used: set[str] = set()
         new_cols: list[str] = []
         for c in out.columns:
             base = _to_snake_case(str(c))
-            if base not in seen:
-                seen[base] = 1
-                new_cols.append(base)
-            else:
-                seen[base] += 1
-                new_cols.append(f"{base}_{seen[base]}")
+            cand = base
+            suffix = 2
+            while cand in used:
+                cand = f"{base}_{suffix}"
+                suffix += 1
+            used.add(cand)
+            new_cols.append(cand)
         out.columns = new_cols
         return out
 
@@ -387,20 +475,25 @@ def apply_step(df: pd.DataFrame, op: str, params: dict[str, Any]) -> pd.DataFram
         elif target == "str":
             out[col] = out[col].map(lambda v: None if pd.isna(v) else str(v))
         elif target == "datetime":
-            out[col] = pd.to_datetime(out[col], dayfirst=True, errors="coerce")
+            iso_vals = standardize_date_values(out[col].tolist(), keep_invalid=False)
+            out[col] = pd.to_datetime(iso_vals, format="%Y-%m-%d", errors="coerce")
         elif target == "bool":
-            truthy = {"true", "1", "yes", "y", "ya", "t"}
-            falsy = {"false", "0", "no", "n", "tidak", "f"}
 
             def _to_bool(v: Any) -> Any:
-                if pd.isna(v):
+                if v is None or pd.isna(v):
                     return pd.NA
-                if isinstance(v, bool):
-                    return v
+                if isinstance(v, (bool, np.bool_)):
+                    return bool(v)
+                if isinstance(v, (int, float, np.integer, np.floating)):
+                    if v == 1:
+                        return True
+                    if v == 0:
+                        return False
+                    return pd.NA
                 s_val = str(v).strip().lower()
-                if s_val in truthy:
+                if s_val in _BOOL_TRUTHY:
                     return True
-                if s_val in falsy:
+                if s_val in _BOOL_FALSY:
                     return False
                 return pd.NA
 

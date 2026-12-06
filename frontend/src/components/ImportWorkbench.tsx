@@ -53,12 +53,26 @@ export function ImportWorkbench({ defaultPageSize, onLoaded }: ImportWorkbenchPr
 
   const handleChooseFile = async (file: File) => {
     setError(null);
-    setSelectedFile(file);
     setSheets([]);
     setSheetName("");
 
     const lower = file.name.toLowerCase();
-    if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
+    if (lower.endsWith(".xls") && !lower.endsWith(".xlsx")) {
+      setSelectedFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setError(t.errXlsUnsupported);
+      return;
+    }
+    if (!lower.endsWith(".csv") && !lower.endsWith(".xlsx")) {
+      setSelectedFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setError(t.errUnsupportedFormat);
+      return;
+    }
+
+    setSelectedFile(file);
+
+    if (lower.endsWith(".xlsx")) {
       setInspecting(true);
       try {
         const sheetList = await inspectWorkbookSheets(file);
@@ -141,7 +155,7 @@ export function ImportWorkbench({ defaultPageSize, onLoaded }: ImportWorkbenchPr
       <input
         ref={fileInputRef}
         type="file"
-        accept=".csv,.xlsx,.xls"
+        accept=".csv,.xlsx"
         style={{ display: "none" }}
         onChange={(e) => {
           const f = e.target.files?.[0];
