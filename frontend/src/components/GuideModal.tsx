@@ -32,20 +32,15 @@ export function GuideModal({ onClose }: GuideModalProps) {
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
       style={{ background: "var(--bg-backdrop)" }}
     >
-      <div
-        className="s-bg bd w-full max-w-[680px] max-h-[88vh] flex flex-col overflow-hidden"
-        style={{ borderTop: "2px solid var(--fg)" }}
-      >
-        <div className="bd-ink-b s-panel flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 shrink-0">
+      <div className="s-canvas bd w-full max-w-[660px] max-h-[88vh] flex flex-col overflow-hidden">
+        <div className="bd-b s-panel flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 shrink-0">
           <div>
-            <div className="text-[11px] tracking-[0.12em] uppercase font-bold">
-              {t.guideTitle}
-            </div>
+            <h2 className="text-[14px] font-semibold m-0">{t.guideTitle}</h2>
             <p className="mut text-[12px] mt-1 mb-0 leading-[1.45]">{t.guideSubtitle}</p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <ThemeLangControls />
-            <button type="button" className="b" onClick={onClose}>
+            <button type="button" className="b ghost" onClick={onClose}>
               {t.close}
             </button>
           </div>
@@ -55,10 +50,10 @@ export function GuideModal({ onClose }: GuideModalProps) {
           {t.guideItems.map((item, idx) => (
             <div
               key={item.title}
-              className={idx === 0 ? "py-3.5 flex gap-4 items-start" : "py-3.5 flex gap-4 items-start bd-t"}
+              className={idx === 0 ? "py-3.5 flex gap-3.5 items-start" : "py-3.5 flex gap-3.5 items-start bd-t"}
             >
-              <span className="m text-[22px] font-light leading-none shrink-0 pt-0.5">
-                {String(idx + 1).padStart(2, "0")}
+              <span className="score-chip shrink-0 mt-0.5">
+                <strong>{idx + 1}</strong>
               </span>
               <div className="min-w-0">
                 <h3 className="text-[13px] font-semibold m-0">{item.title}</h3>

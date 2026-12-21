@@ -829,7 +829,7 @@ export function PipelinePanel({
           {tab === "steps" ? (
             <button
               type="button"
-              className="b"
+              className="b ghost"
               disabled={busy || steps.length === 0}
               onClick={() => setResetConfirmOpen(true)}
             >
@@ -846,123 +846,144 @@ export function PipelinePanel({
       {tab === "steps" ? (
         <div className="px-4 py-3 flex flex-col flex-1 overflow-y-auto">
           {steps.length === 0 ? (
-            <p className="mut text-[12px] leading-[1.5] m-0">{t.noStepsMsg}</p>
+            <p className="mut text-[12px] leading-[1.55] m-0">{t.noStepsMsg}</p>
           ) : (
-            steps.map((step, idx) => {
-              const diag = stepDiagnostics[idx];
-              const hasWarning = Boolean(diag && diag.status === "warning");
-              const warnText = hasWarning && diag ? formatStepWarning(diag, lang) : "";
-              const isEditable = !NON_EDITABLE_OPS.has(step.op);
-              const isEditing = editingIdx === idx;
+            <div className="flex flex-col">
+              {steps.map((step, idx) => {
+                const diag = stepDiagnostics[idx];
+                const hasWarning = Boolean(diag && diag.status === "warning");
+                const warnText = hasWarning && diag ? formatStepWarning(diag, lang) : "";
+                const isEditable = !NON_EDITABLE_OPS.has(step.op);
+                const isEditing = editingIdx === idx;
+                const dotClass = !step.enabled
+                  ? "tl-dot off"
+                  : hasWarning
+                    ? "tl-dot warn"
+                    : "tl-dot";
 
-              return (
-                <div
-                  key={step.id || idx}
-                  className="swiss-step"
-                  style={{ opacity: step.enabled ? 1 : 0.48 }}
-                >
-                  <div className="swiss-step-row">
-                    <span className="m mut text-[11px] shrink-0 pt-0.5">
-                      {String(idx + 1).padStart(2, "0")}
-                    </span>
-                    <input
-                      type="checkbox"
-                      aria-label="Enable step"
-                      checked={step.enabled}
-                      disabled={busy}
-                      onChange={() => onToggleStep(idx)}
-                      className="mt-0.5 shrink-0"
-                    />
-                    <span className="m flex-1 text-[11.5px] leading-[1.45] break-words min-w-0">
-                      {formatStepLabel(step, lang)}
-                    </span>
-                    {hasWarning && (
-                      <HelpTip text={warnText}>
-                        <span
-                          className="warn-badge"
-                          data-testid={`step-warning-${idx}`}
-                          aria-label={warnText}
+                return (
+                  <div
+                    key={step.id || idx}
+                    className="tl-item"
+                    style={{ opacity: step.enabled ? 1 : 0.52 }}
+                  >
+                    <span className={dotClass} aria-hidden="true" />
+                    <div className="flex flex-col gap-1.5 min-w-0">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          aria-label="Enable step"
+                          checked={step.enabled}
+                          disabled={busy}
+                          onChange={() => onToggleStep(idx)}
+                          className="mt-0.5 shrink-0"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="m mut text-[11px] shrink-0">#{idx + 1}</span>
+                            {hasWarning && (
+                              <HelpTip text={warnText}>
+                                <span
+                                  className="warn-badge"
+                                  data-testid={`step-warning-${idx}`}
+                                  aria-label={warnText}
+                                >
+                                  !
+                                </span>
+                              </HelpTip>
+                            )}
+                          </div>
+                          <div className="m text-[11.5px] leading-[1.45] break-words mt-0.5">
+                            {formatStepLabel(step, lang)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pl-6">
+                        <button
+                          type="button"
+                          className="ib-txt"
+                          disabled={busy || !isEditable}
+                          aria-label={
+                            isEditable ? `${t.editStep} ${idx + 1}` : t.noEditableParams
+                          }
+                          title={isEditable ? t.editStep : t.noEditableParams}
+                          onClick={() => openEditor(idx)}
                         >
-                          !
-                        </span>
-                      </HelpTip>
-                    )}
-                  </div>
+                          {isEditing ? t.cancelBtn : t.editStep}
+                        </button>
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            className="ib"
+                            disabled={busy || idx === 0}
+                            aria-label={t.moveUp}
+                            title={t.moveUp}
+                            onClick={() => {
+                              setEditingIdx(null);
+                              onMoveStep(idx, -1);
+                            }}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="ib"
+                            disabled={busy || idx === steps.length - 1}
+                            aria-label={t.moveDown}
+                            title={t.moveDown}
+                            onClick={() => {
+                              setEditingIdx(null);
+                              onMoveStep(idx, 1);
+                            }}
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            className="ib"
+                            disabled={busy}
+                            aria-label={t.removeStep}
+                            title={t.removeStep}
+                            onClick={() => {
+                              setEditingIdx(null);
+                              onRemoveStep(idx);
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
 
-                  <div className="flex items-center justify-end gap-0.5 pl-6">
-                    <button
-                      type="button"
-                      className="ib-txt"
-                      disabled={busy || !isEditable}
-                      aria-label={isEditable ? `${t.editStep} ${idx + 1}` : t.noEditableParams}
-                      title={isEditable ? t.editStep : t.noEditableParams}
-                      onClick={() => openEditor(idx)}
-                    >
-                      {isEditing ? t.cancelBtn : t.editStep}
-                    </button>
-                    <button
-                      type="button"
-                      className="ib"
-                      disabled={busy || idx === 0}
-                      aria-label={t.moveUp}
-                      title={t.moveUp}
-                      onClick={() => {
-                        setEditingIdx(null);
-                        onMoveStep(idx, -1);
-                      }}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="ib"
-                      disabled={busy || idx === steps.length - 1}
-                      aria-label={t.moveDown}
-                      title={t.moveDown}
-                      onClick={() => {
-                        setEditingIdx(null);
-                        onMoveStep(idx, 1);
-                      }}
-                    >
-                      ↓
-                    </button>
-                    <button
-                      type="button"
-                      className="ib"
-                      disabled={busy}
-                      aria-label={t.removeStep}
-                      title={t.removeStep}
-                      onClick={() => {
-                        setEditingIdx(null);
-                        onRemoveStep(idx);
-                      }}
-                    >
-                      ×
-                    </button>
+                      {isEditing && renderInlineEditor(step, idx, diag)}
+                    </div>
                   </div>
-
-                  {isEditing && renderInlineEditor(step, idx, diag)}
-                </div>
-              );
-            })
+                );
+              })}
+            </div>
           )}
 
-          <div className="mt-auto pt-4">
+          <div className="mt-auto pt-3 bd-t flex items-center justify-between gap-2">
             <HelpTip text={t.tips.importRecipe}>
               <button
                 type="button"
-                className="b"
+                className="b ghost"
                 disabled={busy}
                 onClick={() => recipeInputRef.current?.click()}
               >
                 {t.importRecipe}
               </button>
             </HelpTip>
+            <span className="m mut text-[11px]">
+              {steps.filter((s) => s.enabled).length} {t.stepsUnit}
+            </span>
           </div>
         </div>
       ) : (
-        <div className="px-4 py-3 flex-1 overflow-y-auto">
-          <pre className="cdp">{pandasScript}</pre>
+        <div className="p-3 flex-1 overflow-y-auto">
+          <div className="code-surface">
+            <pre className="cdp">{pandasScript}</pre>
+          </div>
         </div>
       )}
 
@@ -977,21 +998,16 @@ export function PipelinePanel({
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           style={{ background: "var(--bg-backdrop)" }}
         >
-          <div
-            className="s-bg bd w-full max-w-[420px] overflow-hidden"
-            style={{ borderTop: "2px solid var(--fg)" }}
-          >
-            <div className="bd-ink-b s-panel flex items-center justify-between gap-2 px-4 py-3">
-              <strong className="text-[11px] tracking-[0.09em] uppercase">
-                {t.resetConfirmTitle}
-              </strong>
+          <div className="s-canvas bd w-full max-w-[420px] overflow-hidden">
+            <div className="bd-b s-panel flex items-center justify-between gap-2 px-4 py-3">
+              <strong className="text-[13px] font-semibold">{t.resetConfirmTitle}</strong>
             </div>
             <div className="px-4 py-4">
-              <p className="m-0 text-[12.5px] leading-[1.55]">
+              <p className="m-0 text-[12.5px] leading-[1.55] mut">
                 {t.resetConfirmBody.replace("{count}", String(steps.length))}
               </p>
             </div>
-            <div className="bd-t s-panel flex items-center justify-end gap-3 px-4 py-3">
+            <div className="bd-t s-panel flex items-center justify-end gap-2 px-4 py-3">
               <button
                 type="button"
                 className="b"

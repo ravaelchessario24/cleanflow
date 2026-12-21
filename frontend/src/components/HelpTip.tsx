@@ -7,10 +7,17 @@ interface HelpTipProps {
   text: string;
   children: React.ReactNode;
   dotted?: boolean;
+  disabled?: boolean;
   className?: string;
 }
 
-export function HelpTip({ text, children, dotted = false, className = "" }: HelpTipProps) {
+export function HelpTip({
+  text,
+  children,
+  dotted = false,
+  disabled = false,
+  className = "",
+}: HelpTipProps) {
   const triggerRef = useRef<HTMLSpanElement | null>(null);
   const [open, setOpen] = useState<boolean>(false);
   const [coords, setCoords] = useState<{ top: number; left: number; placeAbove: boolean } | null>(
@@ -22,7 +29,12 @@ export function HelpTip({ text, children, dotted = false, className = "" }: Help
     setMounted(true);
   }, []);
 
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
+
   const show = () => {
+    if (disabled) return;
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();

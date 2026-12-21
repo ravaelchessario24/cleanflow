@@ -65,21 +65,18 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
       style={{ background: "var(--bg-backdrop)" }}
     >
-      <div
-        className="s-bg bd w-full max-w-[680px] max-h-[90vh] overflow-y-auto"
-        style={{ borderTop: "2px solid var(--fg)" }}
-      >
-        <div className="bd-ink-b s-panel flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <strong className="text-[11px] tracking-[0.09em] uppercase">{t.auditTitle}</strong>
-          <div className="flex items-center gap-3">
+      <div className="s-canvas bd w-full max-w-[680px] max-h-[90vh] overflow-y-auto">
+        <div className="bd-b s-panel flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <strong className="text-[13.5px] font-semibold">{t.auditTitle}</strong>
+          <div className="flex items-center gap-2.5">
             <ThemeLangControls />
-            <button type="button" className="b" onClick={onClose}>
+            <button type="button" className="b ghost" onClick={onClose}>
               {t.close}
             </button>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto s-bg">
           <table className="cf-table">
             <thead>
               <tr>
@@ -123,7 +120,11 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
                   <strong>{t.mScore}</strong>
                 </td>
                 <td>{raw.quality_score}/100</td>
-                <td>{clean.quality_score}/100</td>
+                <td>
+                  <span className="score-chip">
+                    <strong>{clean.quality_score}/100</strong>
+                  </span>
+                </td>
                 <td>{formatDelta(scoreDelta, 0)}</td>
               </tr>
             </tbody>
@@ -131,11 +132,9 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
         </div>
 
         <div className="p-4 s-panel bd-t">
-          <div className="mut mb-3 text-[10px] tracking-[0.09em] uppercase font-bold">
-            {t.exportHeading}
-          </div>
+          <div className="mut mb-3 text-[12px] font-semibold">{t.exportHeading}</div>
           {localMode ? (
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 className="b p"
