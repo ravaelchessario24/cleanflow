@@ -313,26 +313,26 @@ export function OperationsPanel({
       </div>
 
       {tab === "detected" ? (
-        <div className="flex-1 overflow-y-auto swiss-list">
+        <div className="flex-1 overflow-y-auto ops-list">
           {visibleSuggestions.length === 0 ? (
-            <p className="mut text-[12px] leading-[1.55] py-4 m-0">{t.noFindings}</p>
+            <p className="mut text-[12px] leading-[1.55] py-3 m-0">{t.noFindings}</p>
           ) : (
             visibleSuggestions.map((s) => {
               const copy = formatSuggestion(s, lang);
               return (
-                <div key={s.id} className="swiss-card">
+                <div key={s.id} className="ops-card">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="rt">{copy.tag}</span>
                     <span className="m mut text-[11px] truncate">{copy.target}</span>
                   </div>
-                  <p className="text-[12.5px] leading-[1.55] mt-1.5 mb-2.5">{copy.detail}</p>
-                  <div className="flex items-center gap-3">
+                  <p className="text-[12px] leading-[1.5] mt-1.5 mb-2.5">{copy.detail}</p>
+                  <div className="flex items-center gap-2">
                     {s.informational ? (
                       <>
                         <span className="mut text-[11.5px]">{t.reviewOnly}</span>
                         <button
                           type="button"
-                          className="b ml-auto"
+                          className="b ghost ml-auto"
                           onClick={() => setDismissedIds((prev) => ({ ...prev, [s.id]: true }))}
                         >
                           {t.dismissBtn}
@@ -352,7 +352,7 @@ export function OperationsPanel({
                         </button>
                         <button
                           type="button"
-                          className="b"
+                          className="b ghost"
                           disabled={busy}
                           onClick={() => setDismissedIds((prev) => ({ ...prev, [s.id]: true }))}
                         >
@@ -367,15 +367,19 @@ export function OperationsPanel({
           )}
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto swiss-list">
-          {/* 01. Row Filter */}
-          <div className="swiss-card">
-            <button type="button" className="acc-btn" onClick={() => toggleAcc(0)}>
+        <div className="flex-1 overflow-y-auto ops-list">
+          {/* Row Filter */}
+          <div className="tree-group">
+            <button
+              type="button"
+              className={openAcc === 0 ? "acc-btn open" : "acc-btn"}
+              onClick={() => toggleAcc(0)}
+            >
+              <span className="tree-box">{openAcc === 0 ? "-" : "+"}</span>
               <span>{t.mRowFilter}</span>
-              <span className="m mut">{openAcc === 0 ? "-" : "+"}</span>
             </button>
             {openAcc === 0 && (
-              <div className="mt-2.5 space-y-2.5">
+              <div className="tree-body space-y-2.5">
                 <label className="mut block text-[12px]">
                   {t.lblCol}
                   <select
@@ -448,14 +452,18 @@ export function OperationsPanel({
             )}
           </div>
 
-          {/* 02. Missing Values */}
-          <div className="swiss-card">
-            <button type="button" className="acc-btn" onClick={() => toggleAcc(1)}>
+          {/* Missing Values */}
+          <div className="tree-group">
+            <button
+              type="button"
+              className={openAcc === 1 ? "acc-btn open" : "acc-btn"}
+              onClick={() => toggleAcc(1)}
+            >
+              <span className="tree-box">{openAcc === 1 ? "-" : "+"}</span>
               <span>{t.mMissing}</span>
-              <span className="m mut">{openAcc === 1 ? "-" : "+"}</span>
             </button>
             {openAcc === 1 && (
-              <div className="mt-2.5 space-y-2.5">
+              <div className="tree-body space-y-2.5">
                 <label className="mut block text-[12px]">
                   {t.lblMethod}
                   <select
@@ -510,14 +518,18 @@ export function OperationsPanel({
             )}
           </div>
 
-          {/* 03. Duplicate Rows */}
-          <div className="swiss-card">
-            <button type="button" className="acc-btn" onClick={() => toggleAcc(2)}>
+          {/* Duplicate Rows */}
+          <div className="tree-group">
+            <button
+              type="button"
+              className={openAcc === 2 ? "acc-btn open" : "acc-btn"}
+              onClick={() => toggleAcc(2)}
+            >
+              <span className="tree-box">{openAcc === 2 ? "-" : "+"}</span>
               <span>{t.mDups}</span>
-              <span className="m mut">{openAcc === 2 ? "-" : "+"}</span>
             </button>
             {openAcc === 2 && (
-              <div className="mt-2.5 space-y-2.5">
+              <div className="tree-body space-y-2.5">
                 <label className="mut block text-[12px]">
                   {t.lblScope}
                   <select
@@ -551,14 +563,18 @@ export function OperationsPanel({
             )}
           </div>
 
-          {/* 04. Outliers */}
-          <div className="swiss-card">
-            <button type="button" className="acc-btn" onClick={() => toggleAcc(3)}>
+          {/* Outliers */}
+          <div className="tree-group">
+            <button
+              type="button"
+              className={openAcc === 3 ? "acc-btn open" : "acc-btn"}
+              onClick={() => toggleAcc(3)}
+            >
+              <span className="tree-box">{openAcc === 3 ? "-" : "+"}</span>
               <span>{t.mOutliers}</span>
-              <span className="m mut">{openAcc === 3 ? "-" : "+"}</span>
             </button>
             {openAcc === 3 && (
-              <div className="mt-2.5 space-y-2.5">
+              <div className="tree-body space-y-2.5">
                 <label className="mut block text-[12px]">
                   {t.lblCol}
                   <select
@@ -602,14 +618,18 @@ export function OperationsPanel({
             )}
           </div>
 
-          {/* 05. Text, Currency & Date (+ Excel TRIM & LEN) */}
-          <div className="swiss-card">
-            <button type="button" className="acc-btn" onClick={() => toggleAcc(4)}>
+          {/* Text, Currency & Date (+ Excel TRIM & LEN) */}
+          <div className="tree-group">
+            <button
+              type="button"
+              className={openAcc === 4 ? "acc-btn open" : "acc-btn"}
+              onClick={() => toggleAcc(4)}
+            >
+              <span className="tree-box">{openAcc === 4 ? "-" : "+"}</span>
               <span>{t.mNorm}</span>
-              <span className="m mut">{openAcc === 4 ? "-" : "+"}</span>
             </button>
             {openAcc === 4 && (
-              <div className="mt-2.5 space-y-2.5">
+              <div className="tree-body space-y-2.5">
                 <label className="mut block text-[12px]">
                   {t.lblAction}
                   <select
@@ -714,14 +734,18 @@ export function OperationsPanel({
             )}
           </div>
 
-          {/* 06. NLP Preprocessing */}
-          <div className="swiss-card">
-            <button type="button" className="acc-btn" onClick={() => toggleAcc(5)}>
+          {/* NLP Preprocessing */}
+          <div className="tree-group">
+            <button
+              type="button"
+              className={openAcc === 5 ? "acc-btn open" : "acc-btn"}
+              onClick={() => toggleAcc(5)}
+            >
+              <span className="tree-box">{openAcc === 5 ? "-" : "+"}</span>
               <span>{t.mNlp}</span>
-              <span className="m mut">{openAcc === 5 ? "-" : "+"}</span>
             </button>
             {openAcc === 5 && (
-              <div className="mt-2.5 space-y-2.5">
+              <div className="tree-body space-y-2.5">
                 <label className="mut block text-[12px]">
                   {t.lblCol}
                   <select
@@ -865,14 +889,18 @@ export function OperationsPanel({
             )}
           </div>
 
-          {/* 07. Schema & Columns (+ Excel Split / Merge Columns) */}
-          <div className="swiss-card">
-            <button type="button" className="acc-btn" onClick={() => toggleAcc(6)}>
+          {/* Schema & Columns (+ Excel Split / Merge Columns) */}
+          <div className="tree-group">
+            <button
+              type="button"
+              className={openAcc === 6 ? "acc-btn open" : "acc-btn"}
+              onClick={() => toggleAcc(6)}
+            >
+              <span className="tree-box">{openAcc === 6 ? "-" : "+"}</span>
               <span>{t.mSchema}</span>
-              <span className="m mut">{openAcc === 6 ? "-" : "+"}</span>
             </button>
             {openAcc === 6 && (
-              <div className="mt-2.5 space-y-2.5">
+              <div className="tree-body space-y-2.5">
                 <label className="mut block text-[12px]">
                   {t.lblAction}
                   <select

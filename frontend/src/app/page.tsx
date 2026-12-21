@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { usePreferences } from "@/context/PreferencesContext";
 import { DICT } from "@/i18n/translations";
 import { applySafeTrim, fetchWorkspace, updateSessionPipeline } from "@/lib/api";
@@ -14,12 +14,20 @@ import { OperationsPanel } from "@/components/OperationsPanel";
 import { PipelinePanel } from "@/components/PipelinePanel";
 
 const DEFAULT_PAGE_SIZE = 15;
+const MAX_HISTORY = 30;
 
 function isAbortError(err: unknown): boolean {
   return (
     (err instanceof DOMException && err.name === "AbortError") ||
     (err instanceof Error && err.name === "AbortError")
   );
+}
+
+function cloneSteps(steps: PipelineStep[]): PipelineStep[] {
+  return steps.map((s) => ({
+    ...s,
+    params: JSON.parse(JSON.stringify(s.params ?? {})) as Record<string, unknown>,
+  }));
 }
 
 export default function CleanFlowPage() {
@@ -36,6 +44,8 @@ export default function CleanFlowPage() {
   const [auditOpen, setAuditOpen] = useState<boolean>(false);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<"ops" | "grid" | "pipe">("grid");
+  const [undoStack, setUndoStack] = useState<PipelineStep[][]>([]);
+  const [redoStack, setRedoStack] = useState<PipelineStep[][]>([]);
 
   // AbortController + sequence counter ensure stale search/pagination responses never overwrite newer state
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -97,37 +107,133 @@ export default function CleanFlowPage() {
     };
   }, [lang, sessionId]);
 
-  const runRequest = async (
-    fn: (signal: AbortSignal) => Promise<WorkspaceResponse>
-  ): Promise<boolean> => {
-    activeAbortRef.current?.abort();
-    const controller = new AbortController();
-    activeAbortRef.current = controller;
-    const seq = ++requestSeqRef.current;
+  const runRequest = useCallback(
+    async (fn: (signal: AbortSignal) => Promise<WorkspaceResponse>): Promise<boolean> => {
+      activeAbortRef.current?.abort();
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+      const seq = ++requestSeqRef.current;
 
-    setError(null);
-    setBusy(true);
-    try {
-      const next = await fn(controller.signal);
-      if (controller.signal.aborted || seq !== requestSeqRef.current) {
+      setError(null);
+      setBusy(true);
+      try {
+        const next = await fn(controller.signal);
+        if (controller.signal.aborted || seq !== requestSeqRef.current) {
+          return false;
+        }
+        setWorkspace(next);
+        setSortBy(next.grid.sort_by);
+        setSortDir(next.grid.sort_dir);
+        return true;
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err) || seq !== requestSeqRef.current) {
+          return false;
+        }
+        setError(err instanceof Error ? err.message : String(err));
         return false;
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setBusy(false);
+        }
       }
-      setWorkspace(next);
-      setSortBy(next.grid.sort_by);
-      setSortDir(next.grid.sort_dir);
-      return true;
-    } catch (err) {
-      if (controller.signal.aborted || isAbortError(err) || seq !== requestSeqRef.current) {
-        return false;
+    },
+    []
+  );
+
+  const commitStepsMutation = useCallback(
+    async (nextSteps: PipelineStep[]): Promise<boolean> => {
+      if (!workspace) return false;
+      const prevSnapshot = cloneSteps(workspace.steps);
+      const ok = await runRequest((signal) =>
+        updateSessionPipeline(workspace.meta.session_id, nextSteps, {
+          page: 1,
+          pageSize,
+          lang,
+          search,
+          sortBy,
+          sortDir,
+          signal,
+        })
+      );
+      if (ok) {
+        setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), prevSnapshot]);
+        setRedoStack([]);
       }
-      setError(err instanceof Error ? err.message : String(err));
-      return false;
-    } finally {
-      if (seq === requestSeqRef.current) {
-        setBusy(false);
+      return ok;
+    },
+    [workspace, runRequest, pageSize, lang, search, sortBy, sortDir]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!workspace || busy || undoStack.length === 0) return;
+    const targetSteps = undoStack[undoStack.length - 1];
+    const currentSnapshot = cloneSteps(workspace.steps);
+    void runRequest((signal) =>
+      updateSessionPipeline(workspace.meta.session_id, targetSteps, {
+        page: 1,
+        pageSize,
+        lang,
+        search,
+        sortBy,
+        sortDir,
+        signal,
+      })
+    ).then((ok) => {
+      if (ok) {
+        setUndoStack((prev) => prev.slice(0, -1));
+        setRedoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), currentSnapshot]);
       }
-    }
-  };
+    });
+  }, [workspace, busy, undoStack, runRequest, pageSize, lang, search, sortBy, sortDir]);
+
+  const handleRedo = useCallback(() => {
+    if (!workspace || busy || redoStack.length === 0) return;
+    const targetSteps = redoStack[redoStack.length - 1];
+    const currentSnapshot = cloneSteps(workspace.steps);
+    void runRequest((signal) =>
+      updateSessionPipeline(workspace.meta.session_id, targetSteps, {
+        page: 1,
+        pageSize,
+        lang,
+        search,
+        sortBy,
+        sortDir,
+        signal,
+      })
+    ).then((ok) => {
+      if (ok) {
+        setRedoStack((prev) => prev.slice(0, -1));
+        setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), currentSnapshot]);
+      }
+    });
+  }, [workspace, busy, redoStack, runRequest, pageSize, lang, search, sortBy, sortDir]);
+
+  // Global Undo/Redo keyboard shortcuts (Ctrl+Z / Ctrl+Y / Cmd+Shift+Z)
+  useEffect(() => {
+    if (!workspace) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [workspace, handleUndo, handleRedo]);
 
   const handleAppendSteps = (newSpecs: SuggestionStepSpec[]) => {
     if (!workspace || newSpecs.length === 0) return;
@@ -139,17 +245,7 @@ export default function CleanFlowPage() {
         enabled: true,
       })),
     ];
-    void runRequest((signal) =>
-      updateSessionPipeline(workspace.meta.session_id, nextSteps, {
-        page: 1,
-        pageSize,
-        lang,
-        search,
-        sortBy,
-        sortDir,
-        signal,
-      })
-    );
+    void commitStepsMutation(nextSteps);
   };
 
   const handleToggleStep = (index: number) => {
@@ -157,17 +253,7 @@ export default function CleanFlowPage() {
     const nextSteps = workspace.steps.map((s, idx) =>
       idx === index ? { ...s, enabled: !s.enabled } : s
     );
-    void runRequest((signal) =>
-      updateSessionPipeline(workspace.meta.session_id, nextSteps, {
-        page: 1,
-        pageSize,
-        lang,
-        search,
-        sortBy,
-        sortDir,
-        signal,
-      })
-    );
+    void commitStepsMutation(nextSteps);
   };
 
   const handleEditStep = async (
@@ -178,17 +264,7 @@ export default function CleanFlowPage() {
     const nextSteps = workspace.steps.map((s, idx) =>
       idx === index ? { ...s, params: nextParams } : s
     );
-    return runRequest((signal) =>
-      updateSessionPipeline(workspace.meta.session_id, nextSteps, {
-        page: 1,
-        pageSize,
-        lang,
-        search,
-        sortBy,
-        sortDir,
-        signal,
-      })
-    );
+    return commitStepsMutation(nextSteps);
   };
 
   const handleMoveStep = (index: number, delta: -1 | 1) => {
@@ -199,67 +275,28 @@ export default function CleanFlowPage() {
     const tmp = nextSteps[index];
     nextSteps[index] = nextSteps[target];
     nextSteps[target] = tmp;
-    void runRequest((signal) =>
-      updateSessionPipeline(workspace.meta.session_id, nextSteps, {
-        page: 1,
-        pageSize,
-        lang,
-        search,
-        sortBy,
-        sortDir,
-        signal,
-      })
-    );
+    void commitStepsMutation(nextSteps);
   };
 
   const handleRemoveStep = (index: number) => {
     if (!workspace) return;
     const nextSteps = workspace.steps.filter((_, idx) => idx !== index);
-    void runRequest((signal) =>
-      updateSessionPipeline(workspace.meta.session_id, nextSteps, {
-        page: 1,
-        pageSize,
-        lang,
-        search,
-        sortBy,
-        sortDir,
-        signal,
-      })
-    );
+    void commitStepsMutation(nextSteps);
   };
 
   const handleReset = () => {
     if (!workspace) return;
-    void runRequest((signal) =>
-      updateSessionPipeline(workspace.meta.session_id, [], {
-        page: 1,
-        pageSize,
-        lang,
-        search,
-        sortBy,
-        sortDir,
-        signal,
-      })
-    );
+    void commitStepsMutation([]);
   };
 
   const handleImportRecipe = (steps: PipelineStep[]) => {
     if (!workspace) return;
-    void runRequest((signal) =>
-      updateSessionPipeline(workspace.meta.session_id, steps, {
-        page: 1,
-        pageSize,
-        lang,
-        search,
-        sortBy,
-        sortDir,
-        signal,
-      })
-    );
+    void commitStepsMutation(steps);
   };
 
   const handleSafeTrim = () => {
     if (!workspace) return;
+    const prevSnapshot = cloneSteps(workspace.steps);
     void runRequest((signal) =>
       applySafeTrim(workspace.meta.session_id, {
         page: 1,
@@ -270,7 +307,12 @@ export default function CleanFlowPage() {
         sortDir,
         signal,
       })
-    );
+    ).then((ok) => {
+      if (ok) {
+        setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), prevSnapshot]);
+        setRedoStack([]);
+      }
+    });
   };
 
   const handlePageChange = (nextPage: number) => {
@@ -361,12 +403,18 @@ export default function CleanFlowPage() {
       <HeaderBar
         workspace={workspace}
         busy={busy}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onBackToImport={() => {
           activeAbortRef.current?.abort();
           requestSeqRef.current += 1;
           setBusy(false);
           setAuditOpen(false);
           setWorkspace(null);
+          setUndoStack([]);
+          setRedoStack([]);
           setSearch("");
           setSortBy(null);
           setSortDir(null);
@@ -410,6 +458,8 @@ export default function CleanFlowPage() {
             requestSeqRef.current += 1;
             setBusy(false);
             setError(null);
+            setUndoStack([]);
+            setRedoStack([]);
             setSearch("");
             setSortBy(null);
             setSortDir(null);
@@ -430,7 +480,7 @@ export default function CleanFlowPage() {
               onClick={() => setMobilePane("ops")}
             >
               {t.paneOps}
-              <span className="m mut ml-1.5 text-[10px]">({pendingFindings})</span>
+              <span className="m mut ml-1.5 text-[11px]">({pendingFindings})</span>
             </button>
             <button
               type="button"
@@ -445,11 +495,11 @@ export default function CleanFlowPage() {
               onClick={() => setMobilePane("pipe")}
             >
               {t.panePipe}
-              <span className="m mut ml-1.5 text-[10px]">({activeSteps})</span>
+              <span className="m mut ml-1.5 text-[11px]">({activeSteps})</span>
             </button>
           </nav>
 
-          {/* Adaptive 3-Column V1 Swiss Precision Workbench */}
+          {/* Adaptive 3-Column Mineral Studio Workbench */}
           <div className="flex flex-1 min-h-0 flex-col xl:flex-row xl:flex-nowrap items-stretch xl:overflow-hidden">
             <OperationsPanel
               columns={workspace.profile.columns}

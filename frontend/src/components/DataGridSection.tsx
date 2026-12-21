@@ -23,6 +23,16 @@ interface DataGridSectionProps {
 
 const PAGE_SIZE_OPTIONS = [5, 10, 15, 25, 50, 100] as const;
 
+function colIndexToLetter(idx: number): string {
+  let n = idx;
+  let out = "";
+  while (n >= 0) {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  }
+  return out;
+}
+
 function fmtNum(val: number | null): string {
   if (val === null || val === undefined) return "-";
   if (Number.isInteger(val)) return val.toLocaleString("en-US");
@@ -47,7 +57,9 @@ export function DataGridSection({
   const t = DICT[lang];
 
   const [highlightDirty, setHighlightDirty] = useState<boolean>(true);
+  const [sheetTab, setSheetTab] = useState<"data" | "profile">("data");
   const [selectedColName, setSelectedColName] = useState<string>("");
+  const [selectedCell, setSelectedCell] = useState<{ rowNum: number; colIdx: number } | null>(null);
   const [hoveredBarIdx, setHoveredBarIdx] = useState<number | null>(null);
   const [searchDraft, setSearchDraft] = useState<string>(search);
   const [pageDraft, setPageDraft] = useState<string>(String(grid.page));
@@ -99,7 +111,7 @@ export function DataGridSection({
       window.removeEventListener("resize", syncScroll);
       if (ro) ro.disconnect();
     };
-  }, [profile.columns.length, grid.rows.length]);
+  }, [profile.columns.length, grid.rows.length, sheetTab]);
 
   const panGridHorizontal = (deltaPx: number) => {
     const el = gridScrollRef.current;
@@ -154,13 +166,59 @@ export function DataGridSection({
   const isNumeric = activeCol?.logical_type === "INT" || activeCol?.logical_type === "FLT";
   const isTextCorpus = activeCol?.logical_type === "TEXT";
   const isFiltered = grid.filtered_rows !== grid.total_rows;
-
   const hasHorizontalOverflow = scrollState.canLeft || scrollState.canRight;
 
+  // Resolve active cell readout for spreadsheet formula/inspection bar
+  const activeRowObj = selectedCell
+    ? grid.rows.find((r) => r.row_num === selectedCell.rowNum) || grid.rows[0]
+    : grid.rows[0];
+  const resolvedColIdx =
+    selectedCell && selectedCell.colIdx < profile.columns.length
+      ? selectedCell.colIdx
+      : Math.max(
+          0,
+          profile.columns.findIndex((c) => c.name === activeCol?.name)
+        );
+  const activeCellObj = activeRowObj?.cells[resolvedColIdx];
+  const activeCellCol = profile.columns[resolvedColIdx];
+  const cellAddress = activeRowObj
+    ? `${colIndexToLetter(resolvedColIdx)}${activeRowObj.row_num}`
+    : "-";
+  const cellReadout =
+    activeCellObj && activeCellCol
+      ? activeCellObj.is_null
+        ? `${activeCellCol.name}: NULL`
+        : activeCellObj.has_ws
+          ? `${activeCellCol.name}: "${String(activeCellObj.value ?? "")}"`
+          : `${activeCellCol.name}: ${String(activeCellObj.value ?? "")}`
+      : t.cellSelectHint;
+
   return (
-    <section className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden s-panel ${className}`}>
-      {/* V1 Swiss Summary Strip + Live Search */}
-      <div className="tbar flex flex-wrap items-center gap-x-6 gap-y-2 shrink-0">
+    <section
+      className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden s-canvas ${className}`}
+    >
+      {/* Active Cell Formula / Inspection Bar */}
+      <div className="formula-bar shrink-0">
+        <HelpTip text={t.tips.cellFormula}>
+          <span className="cell-addr-pill">{cellAddress}</span>
+        </HelpTip>
+        <div className="cell-val-readout" title={cellReadout}>
+          {cellReadout}
+        </div>
+        <HelpTip text={t.tips.highlight}>
+          <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
+            <input
+              type="checkbox"
+              checked={highlightDirty}
+              onChange={(e) => setHighlightDirty(e.target.checked)}
+            />
+            <span className="mut">{t.hlDirty}</span>
+          </label>
+        </HelpTip>
+      </div>
+
+      {/* Metrics Summary Strip + Live Search */}
+      <div className="tbar flex flex-wrap items-center gap-x-5 gap-y-2 shrink-0">
         <span className="flex items-baseline gap-1.5 whitespace-nowrap">
           <span className="mut">{t.rowsLbl}</span>
           <strong className="tbar-val">{profile.row_count.toLocaleString("en-US")}</strong>
@@ -182,39 +240,8 @@ export function DataGridSection({
           </span>
         </HelpTip>
 
-        <div className="flex items-center gap-1">
-          <input
-            type="text"
-            className="inp-inline w-[170px] sm:w-[190px]"
-            value={searchDraft}
-            onChange={(e) => handleSearchInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                if (debounceRef.current) window.clearTimeout(debounceRef.current);
-                onSearchChange(searchDraft);
-              }
-            }}
-            placeholder={t.searchPlaceholder}
-            aria-label={t.searchPlaceholder}
-          />
-          {searchDraft && (
-            <button
-              type="button"
-              className="ib"
-              aria-label="Clear search"
-              onClick={() => {
-                if (debounceRef.current) window.clearTimeout(debounceRef.current);
-                setSearchDraft("");
-                onSearchChange("");
-              }}
-            >
-              ×
-            </button>
-          )}
-        </div>
-
-        <div className="ml-auto flex items-center gap-3">
-          {hasHorizontalOverflow && (
+        <div className="ml-auto flex items-center gap-2">
+          {sheetTab === "data" && hasHorizontalOverflow && (
             <div className="flex items-center gap-0.5" aria-label="Scroll columns horizontally">
               <button
                 type="button"
@@ -239,206 +266,328 @@ export function DataGridSection({
             </div>
           )}
 
-          <HelpTip text={t.tips.highlight}>
-            <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-              <input
-                type="checkbox"
-                checked={highlightDirty}
-                onChange={(e) => setHighlightDirty(e.target.checked)}
-              />
-              <span>{t.hlDirty}</span>
-            </label>
-          </HelpTip>
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              className="inp-inline w-[155px] sm:w-[185px]"
+              value={searchDraft}
+              onChange={(e) => handleSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  if (debounceRef.current) window.clearTimeout(debounceRef.current);
+                  onSearchChange(searchDraft);
+                }
+              }}
+              placeholder={t.searchPlaceholder}
+              aria-label={t.searchPlaceholder}
+            />
+            {searchDraft && (
+              <button
+                type="button"
+                className="ib"
+                aria-label="Clear search"
+                onClick={() => {
+                  if (debounceRef.current) window.clearTimeout(debounceRef.current);
+                  setSearchDraft("");
+                  onSearchChange("");
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Scrollable Data Grid — hugs visible rows when few, scrolls cleanly when many */}
-      <div
-        ref={gridScrollRef}
-        className={
-          highlightDirty
-            ? "s-bg hl flex-initial overflow-auto min-h-0 max-h-[62vh] xl:max-h-none"
-            : "s-bg flex-initial overflow-auto min-h-0 max-h-[62vh] xl:max-h-none"
-        }
-      >
-        <table className="grid-table">
-          <thead>
-            <tr>
-              <th className="rn">#</th>
-              {profile.columns.map((col) => {
-                const isSelected = activeCol?.name === col.name;
-                const isSorted = sortBy === col.name && sortDir !== null;
-                const sortGlyph = isSorted ? (sortDir === "asc" ? "↑" : "↓") : "↕";
+      {/* Main Sheet Viewport: Data Grid OR Column Summary Sheet */}
+      {sheetTab === "profile" ? (
+        <div className="s-bg flex-1 overflow-auto min-h-0 max-h-[62vh] xl:max-h-none">
+          <table className="cf-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>{t.colProfileName}</th>
+                <th>{t.colProfileType}</th>
+                <th>{t.colProfileMissing}</th>
+                <th>{t.colProfileUnique}</th>
+                <th>{t.colProfileIssues}</th>
+                <th>{t.colProfileOutliers}</th>
+              </tr>
+            </thead>
+            <tbody className="m">
+              {profile.columns.map((col, idx) => {
+                const issues = col.whitespace_count + col.inconsistent_case_count;
                 return (
-                  <th
+                  <tr
                     key={col.name}
-                    className={isSelected ? "col-clickable col-active" : "col-clickable"}
-                    onClick={() => handleHeaderClick(col.name)}
-                    title={t.inspectorHint}
+                    className="cursor-pointer hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      setSelectedColName(col.name);
+                      setSheetTab("data");
+                    }}
                   >
-                    <span>{col.name}</span>
-                    <span className="tg">{col.logical_type}</span>
-                    <button
-                      type="button"
-                      className={isSorted ? "sort-btn active" : "sort-btn"}
-                      aria-label={`Sort ${col.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedColName(col.name);
-                        onSortChange(col.name);
-                      }}
+                    <td className="mut">{colIndexToLetter(idx)}</td>
+                    <td className="font-semibold">{col.name}</td>
+                    <td>{col.logical_type}</td>
+                    <td
+                      style={
+                        col.null_pct > 0
+                          ? { background: "var(--nl-bg)", color: "var(--nl-fg)" }
+                          : undefined
+                      }
                     >
-                      {sortGlyph}
-                    </button>
-                  </th>
+                      {col.null_pct.toFixed(1)}%
+                    </td>
+                    <td>{col.unique_count.toLocaleString("en-US")}</td>
+                    <td
+                      style={
+                        issues > 0
+                          ? { background: "var(--wn-bg)", color: "var(--wn-fg)" }
+                          : undefined
+                      }
+                    >
+                      {issues.toLocaleString("en-US")}
+                    </td>
+                    <td>{fmtNum(col.iqr_outliers)}</td>
+                  </tr>
                 );
               })}
-            </tr>
-          </thead>
-          <tbody>
-            {grid.rows.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={profile.columns.length + 1}
-                  className="mut"
-                  style={{ height: 64, textAlign: "center" }}
-                >
-                  {t.noMatchingRows}
-                </td>
-              </tr>
-            ) : (
-              grid.rows.map((row) => (
-                <tr key={row.row_num}>
-                  <td className="rn">{row.row_num}</td>
-                  {row.cells.map((cell, idx) => {
-                    const col = profile.columns[idx];
-                    const alignRight =
-                      col?.logical_type === "INT" ||
-                      col?.logical_type === "FLT" ||
-                      col?.mixed_subtype === "currency_numeric" ||
-                      col?.mixed_subtype === "numeric_string";
-                    const isLongCell =
-                      col?.logical_type === "TEXT" || col?.logical_type === "URL";
-                    const clsParts: string[] = [];
-                    if (cell.is_null) clsParts.push("nl");
-                    else if (cell.is_warn) clsParts.push("wn");
-                    if (alignRight) clsParts.push("num");
-                    if (isLongCell) clsParts.push("cell-text");
-
-                    const displayVal = cell.is_null
-                      ? "NULL"
-                      : cell.has_ws
-                        ? `"${String(cell.value)}"`
-                        : typeof cell.value === "number"
-                          ? cell.value.toLocaleString("en-US")
-                          : String(cell.value ?? "");
-
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <>
+          {/* Scrollable Spreadsheet Grid */}
+          <div
+            ref={gridScrollRef}
+            className={
+              highlightDirty
+                ? "s-bg hl flex-1 overflow-auto min-h-0 max-h-[62vh] xl:max-h-none"
+                : "s-bg flex-1 overflow-auto min-h-0 max-h-[62vh] xl:max-h-none"
+            }
+          >
+            <table className="grid-table">
+              <thead>
+                <tr>
+                  <th className="rn">
+                    <span className="col-letter">&nbsp;</span>
+                  </th>
+                  {profile.columns.map((col, colIdx) => {
+                    const isSelected = activeCol?.name === col.name;
+                    const isSorted = sortBy === col.name && sortDir !== null;
+                    const sortGlyph = isSorted ? (sortDir === "asc" ? "↑" : "↓") : "↕";
+                    const completenessPct = Math.max(0, Math.min(100, Math.round(100 - col.null_pct)));
                     return (
-                      <td
-                        key={idx}
-                        className={clsParts.join(" ")}
-                        title={isLongCell && !cell.is_null ? String(cell.value ?? "") : undefined}
+                      <th
+                        key={col.name}
+                        className={isSelected ? "col-clickable col-active" : "col-clickable"}
+                        onClick={() => handleHeaderClick(col.name)}
+                        title={t.inspectorHint}
                       >
-                        {displayVal}
-                      </td>
+                        <span className="col-letter">{colIndexToLetter(colIdx)}</span>
+                        <div className="col-head-meta">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="font-semibold text-[11.5px]">{col.name}</span>
+                            <span className="inline-flex items-center">
+                              <span className="tg">{col.logical_type}</span>
+                              <button
+                                type="button"
+                                className={isSorted ? "sort-btn active" : "sort-btn"}
+                                aria-label={`Sort ${col.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedColName(col.name);
+                                  onSortChange(col.name);
+                                }}
+                              >
+                                {sortGlyph}
+                              </button>
+                            </span>
+                          </div>
+                          <div className="col-comp-track" aria-hidden="true">
+                            <div
+                              className="col-comp-fill"
+                              style={{
+                                width: `${completenessPct}%`,
+                                background:
+                                  completenessPct === 100 ? "var(--pri-bg)" : "var(--nl-fg)",
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </th>
                     );
                   })}
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              </thead>
+              <tbody>
+                {grid.rows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={profile.columns.length + 1}
+                      className="mut"
+                      style={{ height: 64, textAlign: "center", cursor: "default" }}
+                    >
+                      {t.noMatchingRows}
+                    </td>
+                  </tr>
+                ) : (
+                  grid.rows.map((row) => (
+                    <tr key={row.row_num}>
+                      <td className="rn">{row.row_num}</td>
+                      {row.cells.map((cell, idx) => {
+                        const col = profile.columns[idx];
+                        const alignRight =
+                          col?.logical_type === "INT" ||
+                          col?.logical_type === "FLT" ||
+                          col?.mixed_subtype === "currency_numeric" ||
+                          col?.mixed_subtype === "numeric_string";
+                        const isLongCell =
+                          col?.logical_type === "TEXT" || col?.logical_type === "URL";
+                        const isCellSelected =
+                          selectedCell?.rowNum === row.row_num && selectedCell?.colIdx === idx;
+                        const clsParts: string[] = [];
+                        if (cell.is_null) clsParts.push("nl");
+                        else if (cell.is_warn) clsParts.push("wn");
+                        if (alignRight) clsParts.push("num");
+                        if (isLongCell) clsParts.push("cell-text");
+                        if (isCellSelected) clsParts.push("cell-selected");
 
-      {/* V1 Swiss Pagination + Rows-Per-Page Bar */}
-      <div className="bd-t s-panel flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-1.5 text-[12px] shrink-0">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="m whitespace-nowrap">
-            {t.rowsPrefix} {grid.start_row.toLocaleString("en-US")}-
-            {grid.end_row.toLocaleString("en-US")} {t.pageOf}{" "}
-            {grid.filtered_rows.toLocaleString("en-US")}
-            {isFiltered && (
-              <span className="mut">
-                {" "}
-                ({t.filteredFrom} {grid.total_rows.toLocaleString("en-US")})
+                        const displayVal = cell.is_null
+                          ? "NULL"
+                          : cell.has_ws
+                            ? `"${String(cell.value)}"`
+                            : typeof cell.value === "number"
+                              ? cell.value.toLocaleString("en-US")
+                              : String(cell.value ?? "");
+
+                        return (
+                          <td
+                            key={idx}
+                            className={clsParts.join(" ")}
+                            title={
+                              isLongCell && !cell.is_null ? String(cell.value ?? "") : undefined
+                            }
+                            onClick={() => {
+                              setSelectedCell({ rowNum: row.row_num, colIdx: idx });
+                              if (col) setSelectedColName(col.name);
+                            }}
+                          >
+                            {displayVal}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination + Rows-Per-Page Bar */}
+          <div className="bd-t s-canvas flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-1.5 text-[12px] shrink-0">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="m whitespace-nowrap">
+                {t.rowsPrefix} {grid.start_row.toLocaleString("en-US")}-
+                {grid.end_row.toLocaleString("en-US")} {t.pageOf}{" "}
+                {grid.filtered_rows.toLocaleString("en-US")}
+                {isFiltered && (
+                  <span className="mut">
+                    {" "}
+                    ({t.filteredFrom} {grid.total_rows.toLocaleString("en-US")})
+                  </span>
+                )}
               </span>
-            )}
-          </span>
 
-          <label className="flex items-center gap-1.5 whitespace-nowrap">
-            <span className="mut">{t.rowsPerPage}</span>
-            <select
-              className="inp-inline"
-              value={pageSize}
-              disabled={busy}
-              aria-label={t.rowsPerPage}
-              onChange={(e) => onPageSizeChange(Number(e.target.value))}
+              <label className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="mut">{t.rowsPerPage}</span>
+                <select
+                  className="inp-inline"
+                  value={pageSize}
+                  disabled={busy}
+                  aria-label={t.rowsPerPage}
+                  onChange={(e) => onPageSizeChange(Number(e.target.value))}
+                >
+                  {PAGE_SIZE_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="mut whitespace-nowrap">{t.pageLbl}</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                className="inp-inline pj m"
+                value={pageDraft}
+                disabled={busy}
+                aria-label={t.pageLbl}
+                onChange={(e) => setPageDraft(e.target.value.replace(/[^0-9]/g, ""))}
+                onBlur={commitPageJump}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    commitPageJump();
+                  }
+                }}
+              />
+              <span className="m mut whitespace-nowrap">
+                / {grid.total_pages.toLocaleString("en-US")}
+              </span>
+              <button
+                type="button"
+                className="b"
+                disabled={busy || grid.page <= 1}
+                onClick={() => onPageChange(grid.page - 1)}
+              >
+                {t.prevBtn}
+              </button>
+              <button
+                type="button"
+                className="b"
+                disabled={busy || grid.page >= grid.total_pages}
+                onClick={() => onPageChange(grid.page + 1)}
+              >
+                {t.nextBtn}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Spreadsheet Bottom Sheet Tabs Strip */}
+      <div className="sheet-tabs-bar shrink-0">
+        <div className="flex items-center">
+          <button
+            type="button"
+            className={sheetTab === "data" ? "sheet-tab active" : "sheet-tab"}
+            onClick={() => setSheetTab("data")}
+          >
+            {t.sheetDataTab}
+          </button>
+          <HelpTip text={t.tips.sheetProfile}>
+            <button
+              type="button"
+              className={sheetTab === "profile" ? "sheet-tab active" : "sheet-tab"}
+              onClick={() => setSheetTab("profile")}
             >
-              {PAGE_SIZE_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-          </label>
+              {t.sheetProfileTab}
+            </button>
+          </HelpTip>
         </div>
-
-        <div className="flex items-center gap-2">
-          <span className="mut whitespace-nowrap">{t.pageLbl}</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            className="inp-inline pj m"
-            value={pageDraft}
-            disabled={busy}
-            aria-label={t.pageLbl}
-            onChange={(e) => setPageDraft(e.target.value.replace(/[^0-9]/g, ""))}
-            onBlur={commitPageJump}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                commitPageJump();
-              }
-            }}
-          />
-          <span className="m mut whitespace-nowrap">
-            / {grid.total_pages.toLocaleString("en-US")}
-          </span>
-          <button
-            type="button"
-            className="b"
-            disabled={busy || grid.page <= 1}
-            onClick={() => onPageChange(grid.page - 1)}
-          >
-            {t.prevBtn}
-          </button>
-          <button
-            type="button"
-            className="b"
-            disabled={busy || grid.page >= grid.total_pages}
-            onClick={() => onPageChange(grid.page + 1)}
-          >
-            {t.nextBtn}
-          </button>
-        </div>
+        <span className="px-3 mut text-[11px] hidden sm:inline">{t.inspectorHint}</span>
       </div>
 
-      {/* V1 Swiss Column Inspector Header */}
-      <div className="lbh flex items-center justify-between gap-2 shrink-0">
-        <span>{t.inspector}</span>
-        <span className="mut hidden sm:inline font-normal normal-case tracking-normal text-[11px]">
-          {t.inspectorHint}
-        </span>
-      </div>
-
-      {/* V1 Swiss Editorial Column Inspector Body */}
-      {activeCol && (
-        <div className="s-panel bd-b flex flex-wrap gap-6 px-4 pb-3.5 text-[12px] shrink-0 xl:max-h-[180px] overflow-y-auto">
+      {/* Column Inspector */}
+      {sheetTab === "data" && activeCol && (
+        <div className="s-panel bd-t flex flex-wrap gap-5 px-3.5 py-2.5 text-[12px] shrink-0 xl:max-h-[192px] overflow-y-auto">
           <div className="flex-1 min-w-[240px]">
-            <div className="flex items-baseline gap-2">
-              <strong className="m text-[13px]">{activeCol.name}</strong>
-              <span className="tg" style={{ marginLeft: 0 }}>
-                {activeCol.logical_type}
-              </span>
+            <div className="flex items-center gap-2">
+              <strong className="m text-[12.5px]">{activeCol.name}</strong>
+              <span className="rt">{activeCol.logical_type}</span>
             </div>
 
             {isNumeric ? (
@@ -596,8 +745,12 @@ export function DataGridSection({
 
           <div className="flex-1 min-w-[220px] flex flex-col justify-between">
             <div className="flex items-baseline justify-between gap-2 mb-1.5">
-              <HelpTip text={isNumeric ? t.tips.histNum : t.tips.histCat} dotted className="shrink-0">
-                <span className="m mut text-[10px] tracking-[0.09em] uppercase">
+              <HelpTip
+                text={isNumeric ? t.tips.histNum : t.tips.histCat}
+                dotted
+                className="shrink-0"
+              >
+                <span className="mut text-[11px] font-medium">
                   {isNumeric ? t.histNumTitle : t.histCatTitle}
                 </span>
               </HelpTip>
@@ -610,14 +763,11 @@ export function DataGridSection({
                     </strong>
                   </>
                 ) : (
-                  <span className="mut text-[10px] truncate">{t.histHoverHint}</span>
+                  <span className="mut text-[10.5px] truncate">{t.histHoverHint}</span>
                 )}
               </span>
             </div>
-            <div
-              className="hist h-[88px] pt-1"
-              onMouseLeave={() => setHoveredBarIdx(null)}
-            >
+            <div className="hist h-[78px] pt-1" onMouseLeave={() => setHoveredBarIdx(null)}>
               {activeCol.histogram.map((bar, idx) => (
                 <div
                   key={idx}
@@ -629,17 +779,17 @@ export function DataGridSection({
                     opacity:
                       hoveredBarIdx === null
                         ? bar.count > 0
-                          ? 1
+                          ? 0.9
                           : 0.22
                         : hoveredBarIdx === idx
                           ? 1
-                          : 0.4,
+                          : 0.35,
                   }}
                 />
               ))}
             </div>
             {activeCol.histogram.length > 0 && (
-              <div className="flex justify-between gap-2 mt-1 m mut text-[10px]">
+              <div className="flex justify-between gap-2 mt-1 m mut text-[10.5px]">
                 <span className="truncate max-w-[48%]">{activeCol.histogram[0].label}</span>
                 {activeCol.histogram.length > 1 && (
                   <span className="truncate max-w-[48%] text-right">

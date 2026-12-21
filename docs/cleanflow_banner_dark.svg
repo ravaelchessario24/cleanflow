@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" fill="none">
+  <rect width="1200" height="280" rx="12" fill="#1E2829"/>
+  <rect x="0.5" y="0.5" width="1199" height="279" rx="11.5" stroke="#313F3D"/>
+
+  <!-- Left Editorial Brand Lockup -->
+  <g transform="translate(64, 68)">
+    <rect x="0" y="2" width="38" height="34" rx="4" stroke="#D8E0DD" stroke-width="2.6" fill="#202928"/>
+    <line x1="0" y1="13" x2="38" y2="13" stroke="#D8E0DD" stroke-width="2.4"/>
+    <line x1="14" y1="13" x2="14" y2="36" stroke="#D8E0DD" stroke-width="2.4"/>
+    <rect x="20" y="19" width="12" height="10" rx="2" fill="#D8E0DD"/>
+
+    <text x="54" y="30" fill="#E5E9E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="34" font-weight="700" letter-spacing="-0.8">CleanFlow</text>
+    <text x="0" y="76" fill="#E5E9E7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="500" letter-spacing="-0.2">Tabular data cleaning and reproducible Pandas 3.0 code.</text>
+    <text x="0" y="106" fill="#8C9C99" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400">Non-destructive visual workbench with 4-way verified engine and script parity.</text>
+
+    <!-- 3 Minimal Loading Squares Accent (inverted stone in Dark mode) -->
+    <rect x="0" y="132" width="10" height="10" rx="2" fill="#EDE9E6" opacity="0.55"/>
+    <rect x="17" y="126" width="10" height="10" rx="2" fill="#EDE9E6"/>
+    <rect x="34" y="132" width="10" height="10" rx="2" fill="#EDE9E6" opacity="0.55"/>
+    <text x="58" y="141" fill="#8C9C99" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">Browser IndexedDB + FastAPI Pandas 3.0</text>
+  </g>
+
+  <!-- Right Proof Card Illustration -->
+  <g transform="translate(744, 46)">
+    <rect width="392" height="188" rx="8" fill="#1C2525" stroke="#313F3D"/>
+    <rect width="392" height="32" rx="8" fill="#283432"/>
+    <rect y="24" width="392" height="8" fill="#283432"/>
+    <line x1="0" y1="32" x2="392" y2="32" stroke="#313F3D"/>
+    <text x="14" y="20" fill="#E5E9E7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">ecommerce_sales_raw.csv</text>
+    <rect x="306" y="7" width="72" height="18" rx="4" fill="#D8E0DD"/>
+    <text x="342" y="19" text-anchor="middle" fill="#1B2424" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">98/100</text>
+
+    <!-- Diff rows -->
+    <line x1="0" y1="62" x2="392" y2="62" stroke="#283432"/>
+    <line x1="0" y1="92" x2="392" y2="92" stroke="#283432"/>
+    <text x="14" y="51" fill="#8C9C99" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">12/05/2025</text>
+    <text x="108" y="51" fill="#87BFA7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">2025-05-12</text>
+    <text x="206" y="51" fill="#87BFA7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">Budi Santoso</text>
+    <text x="322" y="51" fill="#E5E9E7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">150000</text>
+
+    <text x="14" y="81" fill="#8C9C99" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">14/05/2025</text>
+    <text x="108" y="81" fill="#87BFA7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">2025-05-14</text>
+    <text x="206" y="81" fill="#87BFA7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">Dewi Lestari</text>
+    <text x="322" y="81" fill="#E5E9E7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">220500</text>
+
+    <!-- Code block -->
+    <rect x="12" y="104" width="368" height="72" rx="5" fill="#151D1D" stroke="#283432"/>
+    <text x="24" y="124" fill="#758986" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5"># Compiled Pandas 3.0 script</text>
+    <text x="24" y="143" fill="#E2E8E6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">df["order_date"] = standardize_date_series(df["order_date"])</text>
+    <text x="24" y="162" fill="#E2E8E6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">df["amount_idr"] = df["amount_idr"].map(parse_numeric_value)</text>
+  </g>
+</svg>
