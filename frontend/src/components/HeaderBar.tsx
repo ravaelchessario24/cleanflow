@@ -148,9 +148,15 @@ export function HeaderBar({
         ) : (
           <>
             <span className="mut">/</span>
-            <span className="m text-[12px] truncate max-w-[180px] sm:max-w-[280px]">
+            <span className="m text-[12px] truncate max-w-[200px] sm:max-w-[320px]">
               {workspace.meta.filename}
-              {workspace.meta.sheet_name ? ` (${workspace.meta.sheet_name})` : ""}
+              {workspace.meta.sheet_mode === "tabs" && workspace.meta.sheet_name
+                ? ` (${workspace.meta.sheet_name}, ${workspace.meta.available_sheets.length} ${t.sheetsCountUnit})`
+                : workspace.meta.sheet_mode === "concat"
+                  ? ` (${t.sheetAllMergedLabel}, ${workspace.meta.available_sheets.length} ${t.sheetsCountUnit})`
+                  : workspace.meta.sheet_name
+                    ? ` (${workspace.meta.sheet_name})`
+                    : ""}
             </span>
             <span className="m mut text-[12px] whitespace-nowrap hidden md:inline">
               {workspace.profile.row_count.toLocaleString("en-US")} {t.rowsUnit} x{" "}

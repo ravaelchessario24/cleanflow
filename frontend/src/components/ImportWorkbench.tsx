@@ -11,6 +11,7 @@ import {
   loadSampleDataset,
   uploadDatasetFile,
 } from "@/lib/api";
+import { ALL_SHEETS_CONCAT, ALL_SHEETS_TABS } from "@/lib/local/csvAndDemo";
 import type { RecentSessionItem, WorkspaceResponse } from "@/lib/types";
 import {
   computeLoaderDurationMs,
@@ -208,7 +209,9 @@ export function ImportWorkbench({ defaultPageSize, onLoaded }: ImportWorkbenchPr
       try {
         const sheetList = await inspectWorkbookSheets(file);
         setSheets(sheetList);
-        if (sheetList.length > 0) {
+        if (sheetList.length > 1) {
+          setSheetName(ALL_SHEETS_TABS);
+        } else if (sheetList.length === 1) {
           setSheetName(sheetList[0]);
         }
       } catch (err) {
@@ -393,25 +396,51 @@ export function ImportWorkbench({ defaultPageSize, onLoaded }: ImportWorkbenchPr
               </label>
 
               <label className="block">
-                <span className="mut">{t.xlsxSheet}</span>
+                <HelpTip text={t.tips.sheetModeSelect} dotted>
+                  <span className="mut">{t.xlsxSheet}</span>
+                </HelpTip>
                 <select
                   className="inp-s"
+                  data-testid="excel-sheet-select"
                   value={sheetName}
                   onChange={(e) => setSheetName(e.target.value)}
                   disabled={sheets.length === 0}
                 >
                   {sheets.length === 0 ? (
                     <option value="">{t.sheetDefault}</option>
+                  ) : sheets.length === 1 ? (
+                    <option value={sheets[0]}>{sheets[0]}</option>
                   ) : (
-                    sheets.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
+                    <>
+                      <option value={ALL_SHEETS_TABS}>
+                        {t.sheetAllTabs.replace("{count}", String(sheets.length))}
                       </option>
-                    ))
+                      <option value={ALL_SHEETS_CONCAT}>{t.sheetAllConcat}</option>
+                      <optgroup label={t.sheetIndividualGroup}>
+                        {sheets.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </>
                   )}
                 </select>
               </label>
             </div>
+
+            {sheets.length > 1 && (
+              <div
+                className="text-[11.5px] leading-[1.45] mut px-2.5 py-2 bd s-panel"
+                data-testid="sheet-mode-hint"
+              >
+                {sheetName === ALL_SHEETS_TABS
+                  ? t.sheetModeHintTabs
+                  : sheetName === ALL_SHEETS_CONCAT
+                    ? t.sheetModeHintConcat
+                    : t.sheetModeHintSingle}
+              </div>
+            )}
 
             <label className="flex items-center gap-2 text-[12px] cursor-pointer">
               <input
@@ -456,7 +485,15 @@ export function ImportWorkbench({ defaultPageSize, onLoaded }: ImportWorkbenchPr
                     <div className="min-w-0 flex-1">
                       <div className="m font-medium truncate">
                         {item.filename}
-                        {item.sheet_name ? (
+                        {item.sheet_mode === "concat" ? (
+                          <span className="mut"> ({t.sheetAllMergedLabel})</span>
+                        ) : item.sheet_mode === "tabs" ? (
+                          <span className="mut">
+                            {" "}
+                            ({item.sheet_name ? `${item.sheet_name}, ` : ""}
+                            {t.sheetTabsShort})
+                          </span>
+                        ) : item.sheet_name ? (
                           <span className="mut"> ({item.sheet_name})</span>
                         ) : null}
                       </div>

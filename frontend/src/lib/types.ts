@@ -1,8 +1,19 @@
+export type SheetMode = "single" | "tabs" | "concat";
+
+export interface SheetSummary {
+  name: string;
+  row_count: number;
+  col_count: number;
+  step_count: number;
+  quality_score: number;
+}
+
 export interface RecentSessionItem {
   session_id: string;
   filename: string;
   file_type: string;
   sheet_name: string | null;
+  sheet_mode?: SheetMode;
   row_count: number;
   col_count: number;
   quality_score: number;
@@ -118,6 +129,7 @@ export interface SessionMeta {
   delimiter: string;
   encoding: string;
   sheet_name: string | null;
+  sheet_mode?: SheetMode;
   available_sheets: string[];
   has_header: boolean;
 }
@@ -139,5 +151,6 @@ export interface WorkspaceResponse {
   suggestions: Suggestion[];
   steps: PipelineStep[];
   step_diagnostics?: StepDiagnostic[];
+  sheet_summaries?: SheetSummary[];
   pandas_script: string;
 }
