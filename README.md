@@ -25,6 +25,7 @@
 CleanFlow is a hybrid tabular data profiling, cleaning, and NLP preprocessing workbench. Uploaded files remain untouched while every cleaning operation is stored as an ordered, reversible pipeline that compiles into an executable Python (`pandas >= 3.0`) script.
 
 - **Non-destructive workflow:** Edit parameters in place, toggle, reorder, Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), inspect missing-column or no-op warnings, or reset back to raw data at any point.
+- **Multi-sheet Excel workbooks:** Open all `.xlsx` sheets as clickable bottom workbook tabs (each with an independent pipeline and multi-sheet `.xlsx`/`.py` export), combine all sheets vertically into one table with a `_sheet_name` source column, or load a single sheet.
 - **Zero-install browser mode:** Runs directly on [GitHub Pages](https://ravaelchessario24.github.io/cleanflow/) with local IndexedDB persistence and zero server cold start.
 - **Full-stack Python mode:** Connects to FastAPI, Pandas 3, and PyArrow (`backend/`) for server-side execution and Apache Parquet export.
 

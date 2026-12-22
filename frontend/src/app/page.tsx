@@ -44,12 +44,28 @@ export default function CleanFlowPage() {
   const [auditOpen, setAuditOpen] = useState<boolean>(false);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<"ops" | "grid" | "pipe">("grid");
-  const [undoStack, setUndoStack] = useState<PipelineStep[][]>([]);
-  const [redoStack, setRedoStack] = useState<PipelineStep[][]>([]);
+  const [sheetHistory, setSheetHistory] = useState<
+    Record<string, { undo: PipelineStep[][]; redo: PipelineStep[][] }>
+  >({});
 
   // AbortController + sequence counter ensure stale search/pagination responses never overwrite newer state
   const activeAbortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef<number>(0);
+
+  const sessionId = workspace?.meta.session_id || null;
+  const currentPage = workspace?.grid.page || 1;
+  const activeSheetParam =
+    workspace?.meta.sheet_mode === "tabs" ? workspace.meta.sheet_name : undefined;
+  const activeSheetRef = useRef<string | null | undefined>(activeSheetParam);
+  activeSheetRef.current = activeSheetParam;
+
+  const historyKey =
+    workspace?.meta.sheet_mode === "tabs" && workspace.meta.sheet_name
+      ? workspace.meta.sheet_name
+      : "__default__";
+  const currentHistory = sheetHistory[historyKey] || { undo: [], redo: [] };
+  const undoStack = currentHistory.undo;
+  const redoStack = currentHistory.redo;
 
   useEffect(() => {
     try {
@@ -73,9 +89,6 @@ export default function CleanFlowPage() {
     }
   };
 
-  const sessionId = workspace?.meta.session_id || null;
-  const currentPage = workspace?.grid.page || 1;
-
   useEffect(() => {
     if (!sessionId) return;
     activeAbortRef.current?.abort();
@@ -90,6 +103,7 @@ export default function CleanFlowPage() {
       search,
       sortBy,
       sortDir,
+      sheet: activeSheetRef.current,
       signal: controller.signal,
     })
       .then((ws) => {
@@ -144,6 +158,9 @@ export default function CleanFlowPage() {
     async (nextSteps: PipelineStep[]): Promise<boolean> => {
       if (!workspace) return false;
       const prevSnapshot = cloneSteps(workspace.steps);
+      const targetSheet =
+        workspace.meta.sheet_mode === "tabs" ? workspace.meta.sheet_name : undefined;
+      const targetKey = targetSheet || "__default__";
       const ok = await runRequest((signal) =>
         updateSessionPipeline(workspace.meta.session_id, nextSteps, {
           page: 1,
@@ -152,12 +169,21 @@ export default function CleanFlowPage() {
           search,
           sortBy,
           sortDir,
+          sheet: targetSheet,
           signal,
         })
       );
       if (ok) {
-        setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), prevSnapshot]);
-        setRedoStack([]);
+        setSheetHistory((prev) => {
+          const cur = prev[targetKey] || { undo: [], redo: [] };
+          return {
+            ...prev,
+            [targetKey]: {
+              undo: [...cur.undo.slice(-(MAX_HISTORY - 1)), prevSnapshot],
+              redo: [],
+            },
+          };
+        });
       }
       return ok;
     },
@@ -168,6 +194,9 @@ export default function CleanFlowPage() {
     if (!workspace || busy || undoStack.length === 0) return;
     const targetSteps = undoStack[undoStack.length - 1];
     const currentSnapshot = cloneSteps(workspace.steps);
+    const targetSheet =
+      workspace.meta.sheet_mode === "tabs" ? workspace.meta.sheet_name : undefined;
+    const targetKey = targetSheet || "__default__";
     void runRequest((signal) =>
       updateSessionPipeline(workspace.meta.session_id, targetSteps, {
         page: 1,
@@ -176,12 +205,21 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        sheet: targetSheet,
         signal,
       })
     ).then((ok) => {
       if (ok) {
-        setUndoStack((prev) => prev.slice(0, -1));
-        setRedoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), currentSnapshot]);
+        setSheetHistory((prev) => {
+          const cur = prev[targetKey] || { undo: [], redo: [] };
+          return {
+            ...prev,
+            [targetKey]: {
+              undo: cur.undo.slice(0, -1),
+              redo: [...cur.redo.slice(-(MAX_HISTORY - 1)), currentSnapshot],
+            },
+          };
+        });
       }
     });
   }, [workspace, busy, undoStack, runRequest, pageSize, lang, search, sortBy, sortDir]);
@@ -190,6 +228,9 @@ export default function CleanFlowPage() {
     if (!workspace || busy || redoStack.length === 0) return;
     const targetSteps = redoStack[redoStack.length - 1];
     const currentSnapshot = cloneSteps(workspace.steps);
+    const targetSheet =
+      workspace.meta.sheet_mode === "tabs" ? workspace.meta.sheet_name : undefined;
+    const targetKey = targetSheet || "__default__";
     void runRequest((signal) =>
       updateSessionPipeline(workspace.meta.session_id, targetSteps, {
         page: 1,
@@ -198,12 +239,21 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        sheet: targetSheet,
         signal,
       })
     ).then((ok) => {
       if (ok) {
-        setRedoStack((prev) => prev.slice(0, -1));
-        setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), currentSnapshot]);
+        setSheetHistory((prev) => {
+          const cur = prev[targetKey] || { undo: [], redo: [] };
+          return {
+            ...prev,
+            [targetKey]: {
+              undo: [...cur.undo.slice(-(MAX_HISTORY - 1)), currentSnapshot],
+              redo: cur.redo.slice(0, -1),
+            },
+          };
+        });
       }
     });
   }, [workspace, busy, redoStack, runRequest, pageSize, lang, search, sortBy, sortDir]);
@@ -297,6 +347,9 @@ export default function CleanFlowPage() {
   const handleSafeTrim = () => {
     if (!workspace) return;
     const prevSnapshot = cloneSteps(workspace.steps);
+    const targetSheet =
+      workspace.meta.sheet_mode === "tabs" ? workspace.meta.sheet_name : undefined;
+    const targetKey = targetSheet || "__default__";
     void runRequest((signal) =>
       applySafeTrim(workspace.meta.session_id, {
         page: 1,
@@ -305,14 +358,49 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        sheet: targetSheet,
         signal,
       })
     ).then((ok) => {
       if (ok) {
-        setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), prevSnapshot]);
-        setRedoStack([]);
+        setSheetHistory((prev) => {
+          const cur = prev[targetKey] || { undo: [], redo: [] };
+          return {
+            ...prev,
+            [targetKey]: {
+              undo: [...cur.undo.slice(-(MAX_HISTORY - 1)), prevSnapshot],
+              redo: [],
+            },
+          };
+        });
       }
     });
+  };
+
+  const handleSelectSheet = (nextSheet: string) => {
+    if (
+      !workspace ||
+      busy ||
+      workspace.meta.sheet_mode !== "tabs" ||
+      workspace.meta.sheet_name === nextSheet
+    ) {
+      return;
+    }
+    setSearch("");
+    setSortBy(null);
+    setSortDir(null);
+    void runRequest((signal) =>
+      fetchWorkspace(workspace.meta.session_id, {
+        page: 1,
+        pageSize,
+        lang,
+        search: "",
+        sortBy: null,
+        sortDir: null,
+        sheet: nextSheet,
+        signal,
+      })
+    );
   };
 
   const handlePageChange = (nextPage: number) => {
@@ -325,6 +413,7 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        sheet: activeSheetParam,
         signal,
       })
     );
@@ -341,6 +430,7 @@ export default function CleanFlowPage() {
         search,
         sortBy,
         sortDir,
+        sheet: activeSheetParam,
         signal,
       })
     );
@@ -357,6 +447,7 @@ export default function CleanFlowPage() {
         search: nextSearch,
         sortBy,
         sortDir,
+        sheet: activeSheetParam,
         signal,
       })
     );
@@ -382,6 +473,7 @@ export default function CleanFlowPage() {
         search,
         sortBy: nextCol,
         sortDir: nextDir,
+        sheet: activeSheetParam,
         signal,
       })
     );
@@ -413,8 +505,7 @@ export default function CleanFlowPage() {
           setBusy(false);
           setAuditOpen(false);
           setWorkspace(null);
-          setUndoStack([]);
-          setRedoStack([]);
+          setSheetHistory({});
           setSearch("");
           setSortBy(null);
           setSortDir(null);
@@ -458,8 +549,7 @@ export default function CleanFlowPage() {
             requestSeqRef.current += 1;
             setBusy(false);
             setError(null);
-            setUndoStack([]);
-            setRedoStack([]);
+            setSheetHistory({});
             setSearch("");
             setSortBy(null);
             setSortDir(null);
@@ -516,6 +606,11 @@ export default function CleanFlowPage() {
               sortBy={sortBy}
               sortDir={sortDir}
               busy={busy}
+              sheetMode={workspace.meta.sheet_mode}
+              activeSheet={workspace.meta.sheet_name}
+              availableSheets={workspace.meta.available_sheets}
+              sheetSummaries={workspace.sheet_summaries}
+              onSelectSheet={handleSelectSheet}
               onPageChange={handlePageChange}
               onPageSizeChange={handlePageSizeChange}
               onSearchChange={handleSearchChange}

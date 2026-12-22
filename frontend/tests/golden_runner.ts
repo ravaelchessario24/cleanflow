@@ -4,9 +4,13 @@ import path from "node:path";
 
 import type { PipelineStep, SessionMeta } from "@/lib/types";
 import {
+  ALL_SHEETS_CONCAT,
+  ALL_SHEETS_TABS,
   inspectLocalExcelSheets,
+  parseExcelAllSheetsLocal,
   parseUploadedFileLocal,
   serializeTableToXlsx,
+  serializeWorkbookToXlsx,
   type CellValue,
   type LocalTable,
 } from "../src/lib/local/csvAndDemo";
@@ -17,9 +21,11 @@ import {
 } from "../src/lib/local/engine";
 import {
   getLocalPipelineCacheStats,
+  localBuildExportPayload,
   localFetchWorkspace,
   localLoadSample,
   localUpdatePipeline,
+  localUploadFile,
   resetLocalPipelineCacheStats,
 } from "../src/lib/local/store";
 
@@ -166,6 +172,174 @@ async function runExtraBrowserEngineChecks(): Promise<void> {
     hasHeader: true,
   });
   assertTablesEqual(reparsed.table, sampleTbl, "xlsx_roundtrip");
+
+  // 6. Multi-sheet workbook: All sheets (Separate tabs mode) + independent pipelines + multi-sheet XLSX round-trip
+  const ordersTbl: LocalTable = {
+    columns: ["order_id", "city", "amount"],
+    rows: [
+      ["ORD-1", " jakarta ", "Rp 150.000"],
+      ["ORD-1", " jakarta ", "Rp 150.000"],
+      ["ORD-2", "BANDUNG", "Rp 220.000"],
+    ],
+  };
+  const customersTbl: LocalTable = {
+    columns: ["cust_id", "name", "joined"],
+    rows: [
+      ["C-1", "  Budi Santoso ", "14/05/2025"],
+      ["C-2", "Siti Aminah  ", "2025-05-15"],
+    ],
+  };
+  const emptyTbl: LocalTable = { columns: ["note"], rows: [] };
+  const multiBlob = await serializeWorkbookToXlsx([
+    { name: "Orders", table: ordersTbl },
+    { name: "Customers", table: customersTbl },
+    { name: "EmptyNotes", table: emptyTbl },
+  ]);
+  const multiFile = new File([await multiBlob.arrayBuffer()], "sales_book.xlsx", {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+
+  const multiSheetNames = await inspectLocalExcelSheets(multiFile);
+  assert.deepEqual(multiSheetNames, ["Orders", "Customers", "EmptyNotes"]);
+
+  resetLocalPipelineCacheStats();
+  const tabsWs = await localUploadFile(multiFile, {
+    delimiter: "auto",
+    sheetName: ALL_SHEETS_TABS,
+    hasHeader: true,
+    lang: "en",
+    pageSize: 15,
+  });
+  assert.equal(tabsWs.meta.sheet_mode, "tabs");
+  assert.equal(tabsWs.meta.sheet_name, "Orders");
+  assert.deepEqual(tabsWs.meta.available_sheets, ["Orders", "Customers"]);
+  assert.equal(tabsWs.sheet_summaries?.length, 2);
+  // Raw Excel leading/trailing spaces must be preserved (trim: false) matching pandas/openpyxl
+  const rawCityCol = tabsWs.profile.columns.find((c) => c.name === "city");
+  assert.ok(rawCityCol && rawCityCol.whitespace_count === 2, "Expected raw XLSX whitespace to be preserved");
+
+  const tabsSid = tabsWs.meta.session_id;
+  const afterOrdersPut = await localUpdatePipeline(
+    tabsSid,
+    [
+      { op: "drop_duplicates", params: { subset: null, keep: "first" }, enabled: true },
+      { op: "trim_whitespace", params: { column: "city" }, enabled: true },
+      { op: "change_case", params: { column: "city", case_type: "title" }, enabled: true },
+      { op: "parse_currency", params: { column: "amount" }, enabled: true },
+    ],
+    { page: 1, pageSize: 15, lang: "en", sheet: "Orders" }
+  );
+  assert.equal(afterOrdersPut.profile.row_count, 2);
+  assert.equal(afterOrdersPut.sheet_summaries?.[0].step_count, 4);
+  assert.equal(afterOrdersPut.sheet_summaries?.[1].step_count, 0);
+
+  const custWs = await localFetchWorkspace(tabsSid, {
+    page: 1,
+    pageSize: 15,
+    lang: "en",
+    sheet: "Customers",
+  });
+  assert.equal(custWs.meta.sheet_name, "Customers");
+  assert.equal(custWs.steps.length, 0);
+
+  const afterCustPut = await localUpdatePipeline(
+    tabsSid,
+    [
+      { op: "trim_whitespace", params: { column: "name" }, enabled: true },
+      { op: "standardize_date", params: { column: "joined" }, enabled: true },
+    ],
+    { page: 1, pageSize: 15, lang: "en", sheet: "Customers" }
+  );
+  assert.equal(afterCustPut.sheet_summaries?.[0].step_count, 4);
+  assert.equal(afterCustPut.sheet_summaries?.[1].step_count, 2);
+
+  // Per-sheet cache hit verification
+  const cacheBeforeSwitch = getLocalPipelineCacheStats();
+  await localFetchWorkspace(tabsSid, { page: 1, pageSize: 15, lang: "en", sheet: "Orders" });
+  await localFetchWorkspace(tabsSid, { page: 1, pageSize: 15, lang: "en", sheet: "Customers" });
+  const cacheAfterSwitch = getLocalPipelineCacheStats();
+  assert.equal(cacheAfterSwitch.misses, cacheBeforeSwitch.misses);
+  assert.ok(cacheAfterSwitch.hits > cacheBeforeSwitch.hits);
+
+  // Multi-sheet XLSX export round-trip
+  const exportedWorkbook = await localBuildExportPayload(tabsSid, "xlsx", "en", "Customers");
+  const reparsedAll = await parseExcelAllSheetsLocal(
+    await exportedWorkbook.blob.arrayBuffer(),
+    true
+  );
+  assert.deepEqual(Object.keys(reparsedAll), ["Orders", "Customers"]);
+  assertTablesEqual(
+    reparsedAll.Orders,
+    {
+      columns: ["order_id", "city", "amount"],
+      rows: [
+        ["ORD-1", "Jakarta", 150000],
+        ["ORD-2", "Bandung", 220000],
+      ],
+    },
+    "multisheet_export_orders"
+  );
+  assertTablesEqual(
+    reparsedAll.Customers,
+    {
+      columns: ["cust_id", "name", "joined"],
+      rows: [
+        ["C-1", "Budi Santoso", "2025-05-14"],
+        ["C-2", "Siti Aminah", "2025-05-15"],
+      ],
+    },
+    "multisheet_export_customers"
+  );
+
+  // Multi-sheet Python codegen check
+  const exportedPyTabs = await localBuildExportPayload(tabsSid, "py", "en", "Customers");
+  assert.ok(exportedPyTabs.text?.includes('sheet_name=None, engine="openpyxl"'));
+  assert.ok(exportedPyTabs.text?.includes("# --- Sheet: Orders ---"));
+  assert.ok(exportedPyTabs.text?.includes("# --- Sheet: Customers ---"));
+  assert.ok(exportedPyTabs.text?.includes('pd.ExcelWriter("cleaned_workbook.xlsx"'));
+
+  // 7. Multi-sheet workbook: All sheets (Combine into 1 table mode)
+  const q1Tbl: LocalTable = {
+    columns: ["id", "region", "sales"],
+    rows: [
+      ["A1", " jakarta ", "Rp 100.000"],
+      ["A2", "BANDUNG", "Rp 250.000"],
+    ],
+  };
+  const q2Tbl: LocalTable = {
+    columns: ["id", "region", "sales", "discount"],
+    rows: [
+      ["B1", "surabaya ", "Rp 300.000", 10],
+      ["B2", " Medan", "Rp 400.000", 5],
+    ],
+  };
+  const concatBlob = await serializeWorkbookToXlsx([
+    { name: "Q1", table: q1Tbl },
+    { name: "Q2", table: q2Tbl },
+    { name: "Scratch", table: emptyTbl },
+  ]);
+  const concatFile = new File([await concatBlob.arrayBuffer()], "quarterly.xlsx", {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const concatWs = await localUploadFile(concatFile, {
+    delimiter: "auto",
+    sheetName: ALL_SHEETS_CONCAT,
+    hasHeader: true,
+    lang: "en",
+    pageSize: 15,
+  });
+  assert.equal(concatWs.meta.sheet_mode, "concat");
+  assert.deepEqual(
+    concatWs.profile.columns.map((c) => c.name),
+    ["_sheet_name", "id", "region", "sales", "discount"]
+  );
+  assert.equal(concatWs.profile.row_count, 4);
+  assert.equal(concatWs.grid.rows[0].cells[0].value, "Q1");
+  assert.equal(concatWs.grid.rows[0].cells[4].is_null, true);
+  assert.equal(concatWs.grid.rows[2].cells[0].value, "Q2");
+  assert.equal(concatWs.grid.rows[2].cells[4].value, 10);
+  assert.ok(concatWs.pandas_script.includes("pd.concat(_frames, ignore_index=True, sort=False)"));
+  assert.ok(concatWs.pandas_script.includes('_sdf.insert(0, "_sheet_name", str(_sname))'));
 }
 
 async function main(): Promise<void> {

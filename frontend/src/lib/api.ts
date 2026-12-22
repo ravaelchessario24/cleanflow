@@ -35,6 +35,7 @@ export interface GridQueryOptions {
   search?: string;
   sortBy?: string | null;
   sortDir?: "asc" | "desc" | null;
+  sheet?: string | null;
   signal?: AbortSignal;
 }
 
@@ -58,6 +59,9 @@ function buildGridParams(opts: GridQueryOptions): URLSearchParams {
   if (opts.sortBy && opts.sortDir) {
     params.set("sort_by", opts.sortBy);
     params.set("sort_dir", opts.sortDir);
+  }
+  if (opts.sheet) {
+    params.set("sheet", opts.sheet);
   }
   return params;
 }
@@ -220,20 +224,25 @@ export async function applySafeTrim(
 export function buildExportUrl(
   sessionId: string,
   format: "csv" | "xlsx" | "parquet" | "py" | "json",
-  lang: Locale
+  lang: Locale,
+  sheet?: string | null
 ): string {
   const params = new URLSearchParams({
     format,
     lang,
     client_id: getClientId(),
   });
+  if (sheet) {
+    params.set("sheet", sheet);
+  }
   return `${API_BASE}/api/sessions/${sessionId}/export?${params}`;
 }
 
 export async function triggerLocalExport(
   sessionId: string,
   format: "csv" | "xlsx" | "py" | "json",
-  lang: Locale
+  lang: Locale,
+  sheet?: string | null
 ): Promise<void> {
-  await localDownloadExport(sessionId, format, lang);
+  await localDownloadExport(sessionId, format, lang, sheet);
 }

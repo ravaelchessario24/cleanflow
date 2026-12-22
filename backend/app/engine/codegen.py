@@ -431,45 +431,64 @@ def _step_code(op: str, params: dict[str, Any]) -> list[str]:
     return []
 
 
-def generate_pandas_script(meta: dict[str, Any], steps: list[dict[str, Any]], lang: str = "en") -> str:
+def generate_pandas_script(
+    meta: dict[str, Any],
+    steps: list[dict[str, Any]],
+    lang: str = "en",
+    sheet_pipelines: dict[str, list[dict[str, Any]]] | None = None,
+) -> str:
     filename = str(meta.get("filename", "dataset.csv"))
     file_type = str(meta.get("file_type", "csv")).lower()
     delimiter = str(meta.get("delimiter", ","))
     encoding = str(meta.get("encoding", "utf-8"))
     sheet_name = meta.get("sheet_name")
+    sheet_mode = str(meta.get("sheet_mode", "single") or "single").lower()
     has_header = bool(meta.get("has_header", True))
 
+    is_multi_tabs = file_type == "xlsx" and sheet_mode == "tabs" and bool(sheet_pipelines)
+    is_multi_concat = file_type == "xlsx" and sheet_mode == "concat"
+
+    if is_multi_tabs and sheet_pipelines is not None:
+        all_active_steps = [
+            s
+            for s_list in sheet_pipelines.values()
+            for s in s_list
+            if s.get("enabled", True)
+        ]
+    else:
+        all_active_steps = [s for s in steps if s.get("enabled", True)]
+
     active_steps = [s for s in steps if s.get("enabled", True)]
-    uses_parse = any(s.get("op") == "parse_currency" for s in active_steps)
+    uses_parse = any(s.get("op") == "parse_currency" for s in all_active_steps)
     uses_date = any(
         s.get("op") == "standardize_date"
         or (s.get("op") == "cast_type" and str((s.get("params") or {}).get("target_type", "")).lower() == "datetime")
-        for s in active_steps
+        for s in all_active_steps
     )
     uses_bool = any(
         s.get("op") == "cast_type" and str((s.get("params") or {}).get("target_type", "")).lower() == "bool"
-        for s in active_steps
+        for s in all_active_steps
     )
-    uses_snake = any(s.get("op") == "snake_case_headers" for s in active_steps)
+    uses_snake = any(s.get("op") == "snake_case_headers" for s in all_active_steps)
     uses_re = (
         uses_parse
         or uses_date
         or uses_snake
-        or any(s.get("op") == "nlp_tokenize" for s in active_steps)
+        or any(s.get("op") == "nlp_tokenize" for s in all_active_steps)
         or any(
             s.get("op") == "replace_text"
             and bool((s.get("params") or {}).get("regex", False))
             and str((s.get("params") or {}).get("find", "")) != ""
-            for s in active_steps
+            for s in all_active_steps
         )
         or any(
             s.get("op") == "trim_whitespace" and bool((s.get("params") or {}).get("collapse_internal", True))
-            for s in active_steps
+            for s in all_active_steps
         )
     )
     sw_langs = {
         str((s.get("params") or {}).get("language", "en")).lower()
-        for s in active_steps
+        for s in all_active_steps
         if s.get("op") == "nlp_stopwords"
     }
     needs_sw_id = "id" in sw_langs or "both" in sw_langs
@@ -638,7 +657,91 @@ def generate_pandas_script(meta: dict[str, Any], steps: list[dict[str, Any]], la
         lines.extend(_format_set_literal("STOPWORDS_EN", STOPWORDS_EN))
         lines.append("")
 
-    if file_type == "xlsx":
+    if is_multi_tabs and sheet_pipelines is not None:
+        hdr_arg = "" if has_header else ", header=None"
+        load_comment = (
+            "# Muat seluruh sheet workbook Excel"
+            if lang == "id"
+            else "# Load all sheets from the Excel workbook"
+        )
+        lines.extend(
+            [
+                load_comment,
+                f"sheets = pd.read_excel({_q(filename)}, sheet_name=None, engine=\"openpyxl\"{hdr_arg})",
+                "sheets = {name: frame.dropna(how=\"all\").reset_index(drop=True) for name, frame in sheets.items() if not frame.dropna(how=\"all\").empty}",
+            ]
+        )
+        if not has_header:
+            lines.extend(
+                [
+                    "for _name, _frame in sheets.items():",
+                    '    _frame.columns = [f"col_{i + 1}" for i in range(len(_frame.columns))]',
+                ]
+            )
+        for s_name, s_steps in sheet_pipelines.items():
+            s_active = [s for s in s_steps if s.get("enabled", True)]
+            if not s_active:
+                continue
+            lines.append("")
+            lines.append(f"# --- Sheet: {s_name} ---")
+            lines.append(f"df = sheets[{_q(s_name)}]")
+            for step in s_active:
+                op = str(step.get("op", ""))
+                params = step.get("params") or {}
+                comment = _step_comment(op, params, lang)
+                code_lines = _step_code(op, params)
+                if code_lines:
+                    lines.append(f"# {comment}")
+                    lines.extend(code_lines)
+            lines.append(f"sheets[{_q(s_name)}] = df")
+
+        lines.append("")
+        out_comment = (
+            "# Ekspor seluruh sheet bersih ke satu workbook Excel"
+            if lang == "id"
+            else "# Export all cleaned sheets into one Excel workbook"
+        )
+        lines.extend(
+            [
+                out_comment,
+                'with pd.ExcelWriter("cleaned_workbook.xlsx", engine="openpyxl") as writer:',
+                "    for _sheet_name, _frame in sheets.items():",
+                "        _frame.to_excel(writer, sheet_name=str(_sheet_name)[:31], index=False)",
+                "",
+            ]
+        )
+        return "\n".join(lines)
+
+    if is_multi_concat:
+        hdr_arg = "" if has_header else ", header=None"
+        concat_comment = (
+            "# Muat seluruh sheet Excel dan gabungkan vertikal dengan kolom _sheet_name"
+            if lang == "id"
+            else "# Load all Excel sheets and combine vertically with a _sheet_name column"
+        )
+        lines.extend(
+            [
+                concat_comment,
+                f'_raw_sheets = pd.read_excel({_q(filename)}, sheet_name=None, engine="openpyxl"{hdr_arg})',
+                "_frames = []",
+                "for _sname, _sdf in _raw_sheets.items():",
+                '    _sdf = _sdf.dropna(how="all").reset_index(drop=True)',
+                "    if _sdf.empty:",
+                "        continue",
+            ]
+        )
+        if not has_header:
+            lines.append('    _sdf.columns = [f"col_{i + 1}" for i in range(len(_sdf.columns))]')
+        lines.extend(
+            [
+                '    if "_sheet_name" in _sdf.columns:',
+                '        _sdf = _sdf.rename(columns={"_sheet_name": "_sheet_name_2"})',
+                '    _sdf.insert(0, "_sheet_name", str(_sname))',
+                "    _frames.append(_sdf)",
+                "df = pd.concat(_frames, ignore_index=True, sort=False)",
+            ]
+        )
+    elif file_type == "xlsx":
         sheet_arg = f", sheet_name={_q(str(sheet_name))}" if sheet_name else ""
         hdr_arg = "" if has_header else ", header=None"
         lines.append(f"df = pd.read_excel({_q(filename)}{sheet_arg}{hdr_arg})")

@@ -302,6 +302,10 @@ export const DICT = {
       sampleScrub: "Scrub across stages to inspect cell changes alongside matching Pandas 3.0 lines.",
       cellFormula: "Shows the selected cell address and full unclipped value.",
       sheetProfile: "View inferred types, missing percentages, unique counts, and anomaly counts for every column.",
+      sheetModeSelect:
+        "Choose All sheets (Separate tabs) to clean each sheet independently, All sheets (Combine 1 table) to stack them with _sheet_name, or pick a single sheet.",
+      sheetTab:
+        "Switch active workbook sheet. Each sheet keeps its own data grid, column profile, and cleaning steps.",
     },
     heroTitle: "Tabular data cleaning and reproducible Pandas code.",
     heroSubtitle:
@@ -322,6 +326,21 @@ export const DICT = {
     switchDatasetBtn: "Switch dataset",
     sheetDataTab: "Data",
     sheetProfileTab: "Column summary",
+    sheetAllTabs: "All sheets - Separate tabs ({count} sheets)",
+    sheetAllConcat: "All sheets - Combine into 1 table (+ _sheet_name)",
+    sheetModeHintTabs:
+      "Each sheet opens as a bottom workbook tab with its own pipeline and exports as a multi-sheet .xlsx.",
+    sheetModeHintConcat:
+      "All non-empty sheets are stacked into one table with a _sheet_name source column for unified cleaning.",
+    sheetModeHintSingle: "Loads only the selected sheet into the workspace.",
+    sheetAllMergedLabel: "All sheets merged",
+    sheetTabsShort: "all tabs",
+    sheetsCountUnit: "sheets",
+    sheetIndividualGroup: "Single sheet",
+    exportMultiSheetNote:
+      "Multi-sheet workbook: Excel (.xlsx) and Python (.py) include all {count} sheets with each sheet's pipeline. CSV and Parquet export the active sheet ({sheet}).",
+    exportConcatNote:
+      "Combined mode: exports one merged table containing all {count} sheets with the _sheet_name source column.",
     colProfileName: "Column",
     colProfileType: "Type",
     colProfileMissing: "Missing %",
@@ -634,6 +653,10 @@ export const DICT = {
       sampleScrub: "Geser tahap untuk melihat perubahan sel beserta baris kode Pandas 3.0 yang sesuai.",
       cellFormula: "Menampilkan alamat sel terpilih dan isi lengkapnya tanpa terpotong.",
       sheetProfile: "Lihat tipe data, persentase kosong, nilai unik, dan anomali untuk seluruh kolom sekaligus.",
+      sheetModeSelect:
+        "Pilih Semua sheet (Tab terpisah) untuk membersihkan tiap sheet sendiri, Semua sheet (Gabung 1 tabel) untuk menyatukannya dengan _sheet_name, atau pilih satu sheet.",
+      sheetTab:
+        "Pindah ke sheet ini. Setiap sheet memiliki tabel data, profil kolom, dan langkah pipeline masing-masing.",
     },
     heroTitle: "Pembersihan data tabular dan generator kode Pandas.",
     heroSubtitle:
@@ -654,6 +677,21 @@ export const DICT = {
     switchDatasetBtn: "Ganti dataset",
     sheetDataTab: "Data",
     sheetProfileTab: "Ringkasan kolom",
+    sheetAllTabs: "Semua sheet - Tab terpisah ({count} sheet)",
+    sheetAllConcat: "Semua sheet - Gabung 1 tabel (+ _sheet_name)",
+    sheetModeHintTabs:
+      "Setiap sheet terbuka sebagai tab di bawah tabel dengan pipeline terpisah dan diekspor sebagai .xlsx multi-sheet.",
+    sheetModeHintConcat:
+      "Seluruh sheet berisi data digabung vertikal ke satu tabel dengan kolom _sheet_name untuk dibersihkan sekaligus.",
+    sheetModeHintSingle: "Hanya memuat sheet yang dipilih ke dalam workspace.",
+    sheetAllMergedLabel: "Gabungan semua sheet",
+    sheetTabsShort: "semua tab",
+    sheetsCountUnit: "sheet",
+    sheetIndividualGroup: "Satu sheet",
+    exportMultiSheetNote:
+      "Mode workbook multi-sheet: Excel (.xlsx) dan Python (.py) memuat seluruh {count} sheet beserta pipeline masing-masing. CSV dan Parquet mengekspor sheet aktif ({sheet}).",
+    exportConcatNote:
+      "Mode gabungan: mengekspor satu tabel gabungan dari seluruh {count} sheet beserta kolom sumber _sheet_name.",
     colProfileName: "Kolom",
     colProfileType: "Tipe",
     colProfileMissing: "Kosong %",

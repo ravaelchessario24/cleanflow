@@ -3,7 +3,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { usePreferences } from "@/context/PreferencesContext";
 import { DICT } from "@/i18n/translations";
-import type { ColumnProfile, DatasetProfile, PaginatedGrid } from "@/lib/types";
+import type {
+  ColumnProfile,
+  DatasetProfile,
+  PaginatedGrid,
+  SheetMode,
+  SheetSummary,
+} from "@/lib/types";
 import { HelpTip } from "@/components/HelpTip";
 
 interface DataGridSectionProps {
@@ -14,6 +20,11 @@ interface DataGridSectionProps {
   sortBy: string | null;
   sortDir: "asc" | "desc" | null;
   busy: boolean;
+  sheetMode?: SheetMode;
+  activeSheet?: string | null;
+  availableSheets?: string[];
+  sheetSummaries?: SheetSummary[];
+  onSelectSheet?: (sheetName: string) => void;
   onPageChange: (nextPage: number) => void;
   onPageSizeChange: (nextSize: number) => void;
   onSearchChange: (nextSearch: string) => void;
@@ -47,6 +58,11 @@ export function DataGridSection({
   sortBy,
   sortDir,
   busy,
+  sheetMode = "single",
+  activeSheet = null,
+  availableSheets = [],
+  sheetSummaries = [],
+  onSelectSheet,
   onPageChange,
   onPageSizeChange,
   onSearchChange,
@@ -69,6 +85,10 @@ export function DataGridSection({
   });
   const debounceRef = useRef<number | null>(null);
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setSelectedCell(null);
+  }, [activeSheet]);
 
   useEffect(() => {
     setSearchDraft(search);
@@ -559,18 +579,79 @@ export function DataGridSection({
       )}
 
       {/* Spreadsheet Bottom Sheet Tabs Strip */}
-      <div className="sheet-tabs-bar shrink-0">
-        <div className="flex items-center">
-          <button
-            type="button"
-            className={sheetTab === "data" ? "sheet-tab active" : "sheet-tab"}
-            onClick={() => setSheetTab("data")}
-          >
-            {t.sheetDataTab}
-          </button>
+      <div className="sheet-tabs-bar shrink-0" data-testid="sheet-tabs-bar">
+        <div className="sheet-tabs-scroll" role="tablist" aria-label={t.xlsxSheet}>
+          {sheetMode === "tabs" && sheetSummaries.length > 0 ? (
+            <>
+              {sheetSummaries.map((s) => {
+                const isActiveSheet = sheetTab === "data" && s.name === activeSheet;
+                return (
+                  <HelpTip key={s.name} text={t.tips.sheetTab}>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveSheet}
+                      data-testid={`sheet-tab-${s.name}`}
+                      disabled={busy}
+                      className={isActiveSheet ? "sheet-tab active" : "sheet-tab"}
+                      onClick={() => {
+                        setSheetTab("data");
+                        if (s.name !== activeSheet) {
+                          onSelectSheet?.(s.name);
+                        }
+                      }}
+                    >
+                      <span>{s.name}</span>
+                      <span className="sheet-tab-count">
+                        {s.row_count.toLocaleString("en-US")}
+                      </span>
+                      {s.step_count > 0 && (
+                        <span
+                          className="sheet-step-pill"
+                          title={`${s.step_count} ${t.stepsUnit}`}
+                        >
+                          {s.step_count}
+                        </span>
+                      )}
+                    </button>
+                  </HelpTip>
+                );
+              })}
+              <span className="sheet-tab-divider" aria-hidden="true" />
+            </>
+          ) : sheetMode === "concat" ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sheetTab === "data"}
+              data-testid="sheet-tab-merged"
+              className={sheetTab === "data" ? "sheet-tab active" : "sheet-tab"}
+              onClick={() => setSheetTab("data")}
+            >
+              <span>{t.sheetAllMergedLabel}</span>
+              {availableSheets.length > 0 && (
+                <span className="sheet-tab-count">
+                  {availableSheets.length} {t.sheetsCountUnit}
+                </span>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sheetTab === "data"}
+              className={sheetTab === "data" ? "sheet-tab active" : "sheet-tab"}
+              onClick={() => setSheetTab("data")}
+            >
+              {activeSheet || t.sheetDataTab}
+            </button>
+          )}
           <HelpTip text={t.tips.sheetProfile}>
             <button
               type="button"
+              role="tab"
+              aria-selected={sheetTab === "profile"}
+              data-testid="sheet-tab-profile"
               className={sheetTab === "profile" ? "sheet-tab active" : "sheet-tab"}
               onClick={() => setSheetTab("profile")}
             >
@@ -578,7 +659,11 @@ export function DataGridSection({
             </button>
           </HelpTip>
         </div>
-        <span className="px-3 mut text-[11px] hidden sm:inline">{t.inspectorHint}</span>
+        <span className="px-3 mut text-[11px] hidden lg:inline truncate shrink-0">
+          {sheetMode === "concat" && availableSheets.length > 0
+            ? availableSheets.join(", ")
+            : t.inspectorHint}
+        </span>
       </div>
 
       {/* Column Inspector */}

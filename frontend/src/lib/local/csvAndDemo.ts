@@ -1,5 +1,9 @@
 import readXlsxFile from "read-excel-file/universal-single-thread";
 import writeXlsxFile, { type Cell, type Row } from "write-excel-file/universal";
+import type { SheetMode } from "@/lib/types";
+
+export const ALL_SHEETS_TABS = "__all_tabs__";
+export const ALL_SHEETS_CONCAT = "__all_concat__";
 
 export type CellValue = string | number | boolean | null;
 
@@ -32,6 +36,20 @@ function deduplicateColumns(rawCols: Array<string | number | boolean | null>): s
   });
 }
 
+export function sanitizeExcelSheetName(name: string, used: Set<string>): string {
+  const cleaned = String(name).replace(/[\\/?*[\]:]/g, "_").trim() || "Sheet";
+  const base = cleaned.slice(0, 31);
+  let cand = base;
+  let n = 2;
+  while (used.has(cand.toLowerCase())) {
+    const suffix = `_${n}`;
+    cand = `${base.slice(0, 31 - suffix.length)}${suffix}`;
+    n += 1;
+  }
+  used.add(cand.toLowerCase());
+  return cand;
+}
+
 function formatUtcDate(dt: Date): string | null {
   const y = dt.getUTCFullYear();
   const m = dt.getUTCMonth() + 1;
@@ -57,6 +75,101 @@ function normalizeCell(raw: unknown): CellValue {
     if (Number.isFinite(n)) return n;
   }
   return s;
+}
+
+function parseSheetMatrixToTable(data: unknown[][], hasHeader: boolean): LocalTable | null {
+  const nonEmpty = data.filter(
+    (r) => Array.isArray(r) && r.some((c) => c !== null && c !== undefined && c !== "")
+  );
+  if (nonEmpty.length === 0) return null;
+
+  const maxCols = Math.max(...nonEmpty.map((r) => r.length));
+  if (maxCols === 0) return null;
+
+  let columns: string[];
+  let dataRows: unknown[][];
+  if (hasHeader) {
+    const hdr = Array.from({ length: maxCols }, (_, i) => {
+      const rawHdr = nonEmpty[0][i];
+      if (rawHdr instanceof Date) return formatUtcDate(rawHdr);
+      return rawHdr === undefined ? null : (rawHdr as CellValue);
+    });
+    columns = deduplicateColumns(hdr);
+    dataRows = nonEmpty.slice(1);
+  } else {
+    columns = Array.from({ length: maxCols }, (_, i) => `col_${i + 1}`);
+    dataRows = nonEmpty;
+  }
+
+  const rows: CellValue[][] = dataRows.map((r) =>
+    Array.from({ length: columns.length }, (_, i) => normalizeCell(r[i]))
+  );
+  return { columns, rows };
+}
+
+export async function parseExcelAllSheetsLocal(
+  buf: ArrayBuffer,
+  hasHeader: boolean
+): Promise<Record<string, LocalTable>> {
+  const allSheets = await readXlsxFile(buf, { trim: false });
+  const out: Record<string, LocalTable> = {};
+  for (const sheetEntry of allSheets) {
+    const parsed = parseSheetMatrixToTable(sheetEntry.data, hasHeader);
+    if (!parsed || parsed.rows.length === 0) continue;
+    out[String(sheetEntry.sheet)] = parsed;
+  }
+  if (Object.keys(out).length === 0) {
+    throw new Error("Uploaded workbook contains no readable non-empty sheets.");
+  }
+  return out;
+}
+
+export function combineLocalTablesWithSheetName(
+  sheets: Record<string, LocalTable>
+): LocalTable {
+  const orderedCols: string[] = ["_sheet_name"];
+  const seenCols = new Set<string>(["_sheet_name"]);
+  const prepared: Array<{ name: string; cols: string[]; rows: CellValue[][] }> = [];
+
+  for (const [sname, tbl] of Object.entries(sheets)) {
+    if (tbl.rows.length === 0) continue;
+    let effectiveCols = tbl.columns;
+    if (effectiveCols.includes("_sheet_name")) {
+      effectiveCols = deduplicateColumns(["_sheet_name", ...effectiveCols]).slice(1);
+    }
+    for (const col of effectiveCols) {
+      if (!seenCols.has(col)) {
+        seenCols.add(col);
+        orderedCols.push(col);
+      }
+    }
+    prepared.push({ name: sname, cols: effectiveCols, rows: tbl.rows });
+  }
+
+  if (prepared.length === 0) {
+    throw new Error("Uploaded workbook contains no readable non-empty sheets.");
+  }
+
+  const colIndexMap = new Map<string, number>();
+  orderedCols.forEach((c, i) => colIndexMap.set(c, i));
+
+  const combinedRows: CellValue[][] = [];
+  for (const item of prepared) {
+    const targetIndices = item.cols.map((c) => colIndexMap.get(c) ?? -1);
+    for (const row of item.rows) {
+      const outRow: CellValue[] = new Array<CellValue>(orderedCols.length).fill(null);
+      outRow[0] = item.name;
+      for (let i = 0; i < targetIndices.length; i += 1) {
+        const dest = targetIndices[i];
+        if (dest > 0) {
+          outRow[dest] = row[i] ?? null;
+        }
+      }
+      combinedRows.push(outRow);
+    }
+  }
+
+  return { columns: orderedCols, rows: combinedRows };
 }
 
 export function decodeCsvBytes(buffer: ArrayBuffer): { text: string; encoding: string } {
@@ -195,7 +308,7 @@ export async function inspectLocalExcelSheets(file: File): Promise<string[]> {
     throw new Error("Only .xlsx workbooks support sheet inspection.");
   }
   const buf = await file.arrayBuffer();
-  const sheets = await readXlsxFile(buf);
+  const sheets = await readXlsxFile(buf, { trim: false });
   return sheets.map((s) => s.sheet);
 }
 
@@ -204,6 +317,8 @@ export async function parseUploadedFileLocal(
   options: { delimiter: string; sheetName: string; hasHeader: boolean }
 ): Promise<{
   table: LocalTable;
+  allSheets?: Record<string, LocalTable>;
+  sheetMode: SheetMode;
   fileType: string;
   delimiter: string;
   encoding: string;
@@ -221,7 +336,38 @@ export async function parseUploadedFileLocal(
   const buf = await file.arrayBuffer();
 
   if (ext === "xlsx") {
-    const allSheets = await readXlsxFile(buf);
+    if (options.sheetName === ALL_SHEETS_TABS) {
+      const parsedSheets = await parseExcelAllSheetsLocal(buf, options.hasHeader);
+      const sheetNames = Object.keys(parsedSheets);
+      const firstSheet = sheetNames[0];
+      return {
+        table: parsedSheets[firstSheet],
+        allSheets: parsedSheets,
+        sheetMode: "tabs",
+        fileType: "xlsx",
+        delimiter: ",",
+        encoding: "utf-8",
+        sheetName: firstSheet,
+        availableSheets: sheetNames,
+      };
+    }
+
+    if (options.sheetName === ALL_SHEETS_CONCAT) {
+      const parsedSheets = await parseExcelAllSheetsLocal(buf, options.hasHeader);
+      const sheetNames = Object.keys(parsedSheets);
+      const combined = combineLocalTablesWithSheetName(parsedSheets);
+      return {
+        table: combined,
+        sheetMode: "concat",
+        fileType: "xlsx",
+        delimiter: ",",
+        encoding: "utf-8",
+        sheetName: ALL_SHEETS_CONCAT,
+        availableSheets: sheetNames,
+      };
+    }
+
+    const allSheets = await readXlsxFile(buf, { trim: false });
     const sheetNames = allSheets.map((s) => s.sheet);
     const matched =
       options.sheetName && sheetNames.includes(options.sheetName)
@@ -232,32 +378,14 @@ export async function parseUploadedFileLocal(
       throw new Error("Uploaded workbook contains no readable sheets.");
     }
 
-    const nonEmpty = matched.data.filter(
-      (r) => Array.isArray(r) && r.some((c) => c !== null && c !== undefined && c !== "")
-    );
-    if (nonEmpty.length === 0) {
+    const parsed = parseSheetMatrixToTable(matched.data, options.hasHeader);
+    if (!parsed) {
       throw new Error("Uploaded workbook sheet is empty.");
     }
-    const maxCols = Math.max(...nonEmpty.map((r) => r.length));
-    let columns: string[];
-    let dataRows: unknown[][];
-    if (options.hasHeader) {
-      const hdr = Array.from({ length: maxCols }, (_, i) => {
-        const rawHdr = nonEmpty[0][i];
-        if (rawHdr instanceof Date) return formatUtcDate(rawHdr);
-        return rawHdr === undefined ? null : (rawHdr as CellValue);
-      });
-      columns = deduplicateColumns(hdr);
-      dataRows = nonEmpty.slice(1);
-    } else {
-      columns = Array.from({ length: maxCols }, (_, i) => `col_${i + 1}`);
-      dataRows = nonEmpty;
-    }
-    const rows: CellValue[][] = dataRows.map((r) =>
-      Array.from({ length: columns.length }, (_, i) => normalizeCell(r[i]))
-    );
+
     return {
-      table: { columns, rows },
+      table: parsed,
+      sheetMode: "single",
       fileType: "xlsx",
       delimiter: ",",
       encoding: "utf-8",
@@ -295,6 +423,7 @@ export async function parseUploadedFileLocal(
   );
   return {
     table: { columns, rows },
+    sheetMode: "single",
     fileType: "csv",
     delimiter: resolvedDelim,
     encoding,
@@ -330,15 +459,29 @@ function toWriteExcelCell(val: CellValue): Cell {
   return { type: String, value: String(val) };
 }
 
-export async function serializeTableToXlsx(table: LocalTable): Promise<Blob> {
+function buildSheetRows(table: LocalTable): Row[] {
   const headerRow: Row = table.columns.map((col) => ({
     type: String,
     value: String(col),
     fontWeight: "bold",
   }));
   const bodyRows: Row[] = table.rows.map((row) => row.map((v) => toWriteExcelCell(v)));
-  const sheetData: Row[] = [headerRow, ...bodyRows];
-  return writeXlsxFile(sheetData, { sheet: "cleaned_data" }).toBlob();
+  return [headerRow, ...bodyRows];
+}
+
+export async function serializeTableToXlsx(table: LocalTable): Promise<Blob> {
+  return writeXlsxFile(buildSheetRows(table), { sheet: "cleaned_data" }).toBlob();
+}
+
+export async function serializeWorkbookToXlsx(
+  sheets: Array<{ name: string; table: LocalTable }>
+): Promise<Blob> {
+  const used = new Set<string>();
+  const payload = sheets.map((entry) => ({
+    sheet: sanitizeExcelSheetName(entry.name, used),
+    data: buildSheetRows(entry.table),
+  }));
+  return writeXlsxFile(payload).toBlob();
 }
 
 // Deterministic PRNG (Mulberry32) so Demo Dataset matches consistent realistic data

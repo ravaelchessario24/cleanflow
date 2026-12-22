@@ -28,6 +28,12 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
   const raw = workspace.raw_profile;
   const clean = workspace.profile;
   const sid = workspace.meta.session_id;
+  const sheetMode = workspace.meta.sheet_mode || "single";
+  const activeSheet = sheetMode === "tabs" ? workspace.meta.sheet_name : null;
+  const sheetCount =
+    workspace.sheet_summaries && workspace.sheet_summaries.length > 0
+      ? workspace.sheet_summaries.length
+      : workspace.meta.available_sheets.length;
   const localMode = isLocalEngineMode();
   const [exportErr, setExportErr] = useState<string | null>(null);
 
@@ -42,7 +48,7 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
   const handleLocalExport = async (format: "csv" | "xlsx" | "py" | "json") => {
     setExportErr(null);
     try {
-      await triggerLocalExport(sid, format, lang);
+      await triggerLocalExport(sid, format, lang, activeSheet);
     } catch (err) {
       setExportErr(err instanceof Error ? err.message : "Export failed");
     }
@@ -67,7 +73,14 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
     >
       <div className="s-canvas bd w-full max-w-[680px] max-h-[90vh] overflow-y-auto">
         <div className="bd-b s-panel flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <strong className="text-[13.5px] font-semibold">{t.auditTitle}</strong>
+          <div className="flex items-center gap-2 min-w-0">
+            <strong className="text-[13.5px] font-semibold">{t.auditTitle}</strong>
+            {sheetMode === "tabs" && activeSheet ? (
+              <span className="rt">{activeSheet}</span>
+            ) : sheetMode === "concat" ? (
+              <span className="rt">{t.sheetAllMergedLabel}</span>
+            ) : null}
+          </div>
           <div className="flex items-center gap-2.5">
             <ThemeLangControls />
             <button type="button" className="b ghost" onClick={onClose}>
@@ -132,7 +145,19 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
         </div>
 
         <div className="p-4 s-panel bd-t">
-          <div className="mut mb-3 text-[12px] font-semibold">{t.exportHeading}</div>
+          <div className="mut mb-2 text-[12px] font-semibold">{t.exportHeading}</div>
+          {sheetMode === "tabs" && activeSheet && sheetCount > 0 && (
+            <p className="mut text-[11.5px] leading-[1.45] mt-0 mb-3">
+              {t.exportMultiSheetNote
+                .replace("{count}", String(sheetCount))
+                .replace("{sheet}", activeSheet)}
+            </p>
+          )}
+          {sheetMode === "concat" && sheetCount > 0 && (
+            <p className="mut text-[11.5px] leading-[1.45] mt-0 mb-3">
+              {t.exportConcatNote.replace("{count}", String(sheetCount))}
+            </p>
+          )}
           {localMode ? (
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -177,19 +202,19 @@ export function AuditExportModal({ workspace, onClose }: AuditExportModalProps) 
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
-              <a className="b p" href={buildExportUrl(sid, "csv", lang)} download>
+              <a className="b p" href={buildExportUrl(sid, "csv", lang, activeSheet)} download>
                 {t.expCsv}
               </a>
-              <a className="b" href={buildExportUrl(sid, "xlsx", lang)} download>
+              <a className="b" href={buildExportUrl(sid, "xlsx", lang, activeSheet)} download>
                 {t.expXlsx}
               </a>
-              <a className="b" href={buildExportUrl(sid, "parquet", lang)} download>
+              <a className="b" href={buildExportUrl(sid, "parquet", lang, activeSheet)} download>
                 {t.expParquet}
               </a>
-              <a className="b" href={buildExportUrl(sid, "py", lang)} download>
+              <a className="b" href={buildExportUrl(sid, "py", lang, activeSheet)} download>
                 {t.expPy}
               </a>
-              <a className="b" href={buildExportUrl(sid, "json", lang)} download>
+              <a className="b" href={buildExportUrl(sid, "json", lang, activeSheet)} download>
                 {t.expJson}
               </a>
             </div>

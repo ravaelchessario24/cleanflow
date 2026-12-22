@@ -7,6 +7,9 @@ import openpyxl
 import pandas as pd
 
 
+ALL_SHEETS_TABS = "__all_tabs__"
+ALL_SHEETS_CONCAT = "__all_concat__"
+
 DELIMITER_MAP: dict[str, str] = {
     "comma": ",",
     ",": ",",
@@ -82,6 +85,80 @@ def _deduplicate_columns(raw_cols: list[object]) -> list[str]:
     return result
 
 
+def sanitize_excel_sheet_name(name: str, used: set[str]) -> str:
+    cleaned = "".join("_" if ch in '\\/?*[]:' else ch for ch in str(name)).strip() or "Sheet"
+    base = cleaned[:31]
+    cand = base
+    n = 2
+    while cand.lower() in used:
+        suffix = f"_{n}"
+        cand = f"{base[: 31 - len(suffix)]}{suffix}"
+        n += 1
+    used.add(cand.lower())
+    return cand
+
+
+def _finalize_excel_sheet_df(df: pd.DataFrame, has_header: bool) -> pd.DataFrame:
+    df = df.dropna(how="all").reset_index(drop=True)
+    if not has_header:
+        df.columns = [f"col_{i + 1}" for i in range(len(df.columns))]
+    else:
+        df.columns = _deduplicate_columns(list(df.columns))
+    return df
+
+
+def load_excel_all_sheets(
+    file_path: Path,
+    has_header: bool = True,
+) -> dict[str, pd.DataFrame]:
+    header_arg = 0 if has_header else None
+    raw_map = pd.read_excel(
+        file_path,
+        sheet_name=None,
+        engine="openpyxl",
+        header=header_arg,
+        keep_default_na=True,
+        na_values=NA_TOKENS,
+    )
+    out: dict[str, pd.DataFrame] = {}
+    for sname, raw_df in raw_map.items():
+        cleaned = _finalize_excel_sheet_df(raw_df, has_header)
+        if len(cleaned) == 0 and len(cleaned.columns) == 0:
+            continue
+        if len(cleaned) == 0:
+            continue
+        out[str(sname)] = cleaned
+    if not out:
+        raise ValueError("Uploaded workbook contains no readable non-empty sheets.")
+    return out
+
+
+def combine_excel_sheets(sheets: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    frames: list[pd.DataFrame] = []
+    ordered_cols: list[str] = ["_sheet_name"]
+    seen_cols: set[str] = {"_sheet_name"}
+
+    for sname, df in sheets.items():
+        if len(df) == 0:
+            continue
+        frame = df.copy()
+        if "_sheet_name" in frame.columns:
+            renamed = _deduplicate_columns(["_sheet_name", *list(frame.columns)])
+            frame.columns = renamed[1:]
+        frame.insert(0, "_sheet_name", str(sname))
+        for col in frame.columns:
+            if col not in seen_cols:
+                seen_cols.add(col)
+                ordered_cols.append(col)
+        frames.append(frame)
+
+    if not frames:
+        raise ValueError("Uploaded workbook contains no readable non-empty sheets.")
+
+    combined = pd.concat(frames, ignore_index=True, sort=False)
+    return combined[ordered_cols]
+
+
 def load_dataframe(
     file_path: Path,
     file_type: str,
@@ -121,6 +198,11 @@ def load_dataframe(
         raise ValueError("Legacy .xls format is not supported. Please convert the workbook to .xlsx or .csv.")
 
     if ft == "xlsx":
+        if sheet_name == ALL_SHEETS_CONCAT:
+            all_sheets = load_excel_all_sheets(file_path, has_header=has_header)
+            combined = combine_excel_sheets(all_sheets)
+            return combined, ",", ALL_SHEETS_CONCAT, "utf-8"
+
         sheets = inspect_excel_sheets(file_path)
         resolved_sheet = sheet_name if sheet_name and sheet_name in sheets else (sheets[0] if sheets else None)
         df = pd.read_excel(

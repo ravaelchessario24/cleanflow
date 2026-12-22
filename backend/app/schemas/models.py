@@ -18,6 +18,7 @@ class RecentSessionItem(BaseModel):
     filename: str
     file_type: str
     sheet_name: str | None = None
+    sheet_mode: Literal["single", "tabs", "concat"] = "single"
     row_count: int
     col_count: int
     quality_score: int
@@ -143,8 +144,17 @@ class SessionMetaModel(BaseModel):
     delimiter: str
     encoding: str = "utf-8"
     sheet_name: str | None = None
+    sheet_mode: Literal["single", "tabs", "concat"] = "single"
     available_sheets: list[str] = Field(default_factory=list)
     has_header: bool = True
+
+
+class SheetSummaryModel(BaseModel):
+    name: str
+    row_count: int
+    col_count: int
+    step_count: int
+    quality_score: int
 
 
 class StepDiagnosticModel(BaseModel):
@@ -164,4 +174,5 @@ class WorkspaceResponse(BaseModel):
     suggestions: list[SuggestionModel]
     steps: list[PipelineStepModel]
     step_diagnostics: list[StepDiagnosticModel] = Field(default_factory=list)
+    sheet_summaries: list[SheetSummaryModel] = Field(default_factory=list)
     pandas_script: str

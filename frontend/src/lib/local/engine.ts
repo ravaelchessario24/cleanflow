@@ -2617,43 +2617,58 @@ function stepCode(op: string, params: Record<string, unknown>): string[] {
 export function generatePandasScript(
   meta: SessionMeta,
   steps: PipelineStep[],
-  lang: Locale = "en"
+  lang: Locale = "en",
+  sheetPipelines?: Record<string, PipelineStep[]> | null
 ): string {
   const filename = meta.filename || "dataset.csv";
   const fileType = (meta.file_type || "csv").toLowerCase();
   const delimiter = meta.delimiter || ",";
   const encoding = meta.encoding || "utf-8";
   const sheetName = meta.sheet_name;
+  const sheetMode = String(meta.sheet_mode || "single").toLowerCase();
   const hasHeader = meta.has_header !== false;
 
+  const isMultiTabs =
+    fileType === "xlsx" &&
+    sheetMode === "tabs" &&
+    Boolean(sheetPipelines && Object.keys(sheetPipelines).length > 0);
+  const isMultiConcat = fileType === "xlsx" && sheetMode === "concat";
+
+  const allActiveSteps: PipelineStep[] =
+    isMultiTabs && sheetPipelines
+      ? Object.values(sheetPipelines).flatMap((sList) =>
+          sList.filter((s) => s.enabled !== false)
+        )
+      : steps.filter((s) => s.enabled !== false);
+
   const activeSteps = steps.filter((s) => s.enabled !== false);
-  const usesParse = activeSteps.some((s) => s.op === "parse_currency");
-  const usesDate = activeSteps.some(
+  const usesParse = allActiveSteps.some((s) => s.op === "parse_currency");
+  const usesDate = allActiveSteps.some(
     (s) =>
       s.op === "standardize_date" ||
       (s.op === "cast_type" && String((s.params || {}).target_type ?? "").toLowerCase() === "datetime")
   );
-  const usesBool = activeSteps.some(
+  const usesBool = allActiveSteps.some(
     (s) => s.op === "cast_type" && String((s.params || {}).target_type ?? "").toLowerCase() === "bool"
   );
-  const usesSnake = activeSteps.some((s) => s.op === "snake_case_headers");
+  const usesSnake = allActiveSteps.some((s) => s.op === "snake_case_headers");
   const usesRe =
     usesParse ||
     usesDate ||
     usesSnake ||
-    activeSteps.some((s) => s.op === "nlp_tokenize") ||
-    activeSteps.some(
+    allActiveSteps.some((s) => s.op === "nlp_tokenize") ||
+    allActiveSteps.some(
       (s) =>
         s.op === "replace_text" &&
         Boolean((s.params || {}).regex) &&
         String((s.params || {}).find ?? "") !== ""
     ) ||
-    activeSteps.some(
+    allActiveSteps.some(
       (s) => s.op === "trim_whitespace" && (s.params || {}).collapse_internal !== false
     );
 
   const swLangs = new Set(
-    activeSteps
+    allActiveSteps
       .filter((s) => s.op === "nlp_stopwords")
       .map((s) => String((s.params || {}).language ?? "en").toLowerCase())
   );
@@ -2816,7 +2831,77 @@ export function generatePandasScript(
     lines.push(...formatPySetLiteral("STOPWORDS_EN", STOPWORDS_EN), "");
   }
 
-  if (fileType === "xlsx") {
+  if (isMultiTabs && sheetPipelines) {
+    const hdrArg = hasHeader ? "" : ", header=None";
+    const loadComment =
+      lang === "id"
+        ? "# Muat seluruh sheet workbook Excel"
+        : "# Load all sheets from the Excel workbook";
+    lines.push(
+      loadComment,
+      `sheets = pd.read_excel(${pyQuote(filename)}, sheet_name=None, engine="openpyxl"${hdrArg})`,
+      'sheets = {name: frame.dropna(how="all").reset_index(drop=True) for name, frame in sheets.items() if not frame.dropna(how="all").empty}'
+    );
+    if (!hasHeader) {
+      lines.push(
+        "for _name, _frame in sheets.items():",
+        '    _frame.columns = [f"col_{i + 1}" for i in range(len(_frame.columns))]'
+      );
+    }
+
+    for (const [sName, sSteps] of Object.entries(sheetPipelines)) {
+      const sActive = sSteps.filter((s) => s.enabled !== false);
+      if (sActive.length === 0) continue;
+      lines.push("", `# --- Sheet: ${sName} ---`, `df = sheets[${pyQuote(sName)}]`);
+      for (const step of sActive) {
+        const comment = stepComment(step.op, step.params || {}, lang);
+        const codeLines = stepCode(step.op, step.params || {});
+        if (codeLines.length > 0) {
+          lines.push(`# ${comment}`, ...codeLines);
+        }
+      }
+      lines.push(`sheets[${pyQuote(sName)}] = df`);
+    }
+
+    lines.push(
+      "",
+      lang === "id"
+        ? "# Ekspor seluruh sheet bersih ke satu workbook Excel"
+        : "# Export all cleaned sheets into one Excel workbook",
+      'with pd.ExcelWriter("cleaned_workbook.xlsx", engine="openpyxl") as writer:',
+      "    for _sheet_name, _frame in sheets.items():",
+      "        _frame.to_excel(writer, sheet_name=str(_sheet_name)[:31], index=False)",
+      ""
+    );
+    return lines.join("\n");
+  }
+
+  if (isMultiConcat) {
+    const hdrArg = hasHeader ? "" : ", header=None";
+    const concatComment =
+      lang === "id"
+        ? "# Muat seluruh sheet Excel dan gabungkan vertikal dengan kolom _sheet_name"
+        : "# Load all Excel sheets and combine vertically with a _sheet_name column";
+    lines.push(
+      concatComment,
+      `_raw_sheets = pd.read_excel(${pyQuote(filename)}, sheet_name=None, engine="openpyxl"${hdrArg})`,
+      "_frames = []",
+      "for _sname, _sdf in _raw_sheets.items():",
+      '    _sdf = _sdf.dropna(how="all").reset_index(drop=True)',
+      "    if _sdf.empty:",
+      "        continue"
+    );
+    if (!hasHeader) {
+      lines.push('    _sdf.columns = [f"col_{i + 1}" for i in range(len(_sdf.columns))]');
+    }
+    lines.push(
+      '    if "_sheet_name" in _sdf.columns:',
+      '        _sdf = _sdf.rename(columns={"_sheet_name": "_sheet_name_2"})',
+      '    _sdf.insert(0, "_sheet_name", str(_sname))',
+      "    _frames.append(_sdf)",
+      "df = pd.concat(_frames, ignore_index=True, sort=False)"
+    );
+  } else if (fileType === "xlsx") {
     const sheetArg = sheetName ? `, sheet_name=${pyQuote(sheetName)}` : "";
     const hdrArg = hasHeader ? "" : ", header=None";
     lines.push(`df = pd.read_excel(${pyQuote(filename)}${sheetArg}${hdrArg})`);
